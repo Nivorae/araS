@@ -53,6 +53,18 @@ function getBalanceLabel(topCategory: string) {
 
 // ─────────────────────────────────────────────────────────────────────────────
 
+// Add-record direction. A liability's value is the amount owed, so for it the
+// "decrease" side is a repayment.
+type RecordDirection = "increase" | "decrease";
+const ASSET_RECORD_DIRECTIONS: { direction: RecordDirection; label: string }[] = [
+  { direction: "increase", label: "收入" },
+  { direction: "decrease", label: "支出" },
+];
+const LIABILITY_RECORD_DIRECTIONS: { direction: RecordDirection; label: string }[] = [
+  { direction: "increase", label: "新增負債" },
+  { direction: "decrease", label: "還款" },
+];
+
 function defaultLoanValues(): LoanFormValues {
   return {
     loanName: "",
@@ -87,7 +99,8 @@ export interface EntryFormProps {
   initialLoan?: {
     id: string;
     loanName: string;
-    totalAmount: number;
+    /** Outstanding balance now — the entry's value, not the principal at creation. */
+    balance: number;
     annualInterestRate: number;
     termMonths: number;
     startDate: string;
@@ -143,7 +156,11 @@ export function EntryForm({
   const isInvestment =
     topCategory === "投資" && (INVESTMENT_CATS as readonly string[]).includes(subCategory);
   const hasStockPicker = (STOCK_CATS as readonly string[]).includes(subCategory);
-  const isLoan = (LOAN_SUBCATS as readonly string[]).includes(subCategory);
+  // The loan form creates a loan or edits its terms. Appending a record to a
+  // loan is a plain balance change (新增負債 / 還款) like any other liability's —
+  // the loan form there only offered to retype the balance.
+  const isLoan = !addRecord && (LOAN_SUBCATS as readonly string[]).includes(subCategory);
+  const isLoanEdit = isLoan && isEdit;
   const isBankCard = subCategory === "金融卡";
   // The ✏️ edit button edits the entry's BASIC INFO only (name / icon / 納入圖表).
   // It must not touch the balance — that lives in the history records — so the
@@ -168,10 +185,16 @@ export function EntryForm({
   const [balance, setBalance] = useState(
     !isInvestment && !addRecord && initialValue != null ? String(initialValue) : ""
   );
-  // 收入/支出 toggle — only shown for asset entries in add-record mode. Liability
-  // entries keep their existing single-direction (增加負債) semantics.
-  const [recordType, setRecordType] = useState<"income" | "expense">("income");
-  const isExpenseRecord = addRecord && !isLiability && recordType === "expense";
+  // Add-record toggle: 收入/支出 for assets, 新增負債/還款 for liabilities. Only
+  // the standard-balance block renders it, so investments always stay "increase".
+  const [recordDirection, setRecordDirection] = useState<RecordDirection>("increase");
+  const isDecreaseRecord = addRecord && recordDirection === "decrease";
+  const recordDirections = isLiability ? LIABILITY_RECORD_DIRECTIONS : ASSET_RECORD_DIRECTIONS;
+  const amountLabel = !addRecord
+    ? getBalanceLabel(topCategory)
+    : isLiability && isDecreaseRecord
+      ? "還款金額"
+      : "新增金額";
 
   // ── Investment / stock state ──────────────────────────────────────────────────
   const [units, setUnits] = useState(() => {
@@ -213,11 +236,14 @@ export function EntryForm({
   const [showBankPicker, setShowBankPicker] = useState(false);
 
   // ── Loan state ────────────────────────────────────────────────────────────────
+  // Editing pre-fills the amount with the CURRENT balance. The principal saved at
+  // creation is stale once repayments are recorded, and echoing it back on save
+  // used to reset the balance to it.
   const [loanValues, setLoanValues] = useState<LoanFormValues>(() =>
     initialLoan
       ? {
           loanName: initialLoan.loanName,
-          totalAmount: String(initialLoan.totalAmount),
+          totalAmount: String(initialLoan.balance),
           annualInterestRate: String(initialLoan.annualInterestRate),
           termMonths: String(initialLoan.termMonths),
           startDate: initialLoan.startDate,
@@ -333,7 +359,11 @@ export function EntryForm({
   // ── Validation ────────────────────────────────────────────────────────────────
   const validateLoan = (): boolean => {
     const errs: Partial<Record<keyof LoanFormValues, string>> = {};
-    if (!loanValues.totalAmount || parseFloat(loanValues.totalAmount) <= 0)
+    if (isLoanEdit) {
+      // The outstanding balance — 0 once the loan is paid off.
+      const loanBalance = parseFloat(loanValues.totalAmount);
+      if (isNaN(loanBalance) || loanBalance < 0) errs.totalAmount = "請輸入目前貸款餘額";
+    } else if (!loanValues.totalAmount || parseFloat(loanValues.totalAmount) <= 0)
       errs.totalAmount = "請輸入貸款金額";
     if (!loanValues.annualInterestRate || parseFloat(loanValues.annualInterestRate) < 0)
       errs.annualInterestRate = "請輸入年利率";
@@ -357,7 +387,7 @@ export function EntryForm({
       }
     } else {
       if (!balance || isNaN(parseFloat(balance))) {
-        setError(`請輸入${getBalanceLabel(topCategory)}`);
+        setError(`請輸入${amountLabel}`);
         return false;
       }
     }
@@ -375,7 +405,7 @@ export function EntryForm({
     if (isLoan) return parseFloat(loanValues.totalAmount) || 0;
     if (editBasicInfoOnly) return null;
     const typedBalance = parseFloat(balance) || 0;
-    const entered = isInvestment ? computedValue : isExpenseRecord ? -typedBalance : typedBalance;
+    const entered = isInvestment ? computedValue : isDecreaseRecord ? -typedBalance : typedBalance;
     return addRecord ? baseValue + entered : entered;
   }, [
     isLoan,
@@ -384,7 +414,7 @@ export function EntryForm({
     balance,
     isInvestment,
     computedValue,
-    isExpenseRecord,
+    isDecreaseRecord,
     addRecord,
     baseValue,
   ]);
@@ -408,30 +438,55 @@ export function EntryForm({
 
   // ── Submit ────────────────────────────────────────────────────────────────────
   const handleSubmit = async () => {
+    // Without its loan record an edit would fall through to the create branch
+    // below and POST a second, duplicate loan.
+    if (isLoanEdit && !initialLoan) {
+      setError("找不到這筆貸款的資料，請回首頁下拉重新整理後再試");
+      return;
+    }
     if (isLoan && !validateLoan()) return;
     // Basic-info edit has no amount field, so skip the value/units validation.
     if (!isLoan && !editBasicInfoOnly && !validateGeneral()) return;
+    // A record can't take the balance below zero (the server refuses a negative
+    // value too): a repayment larger than the debt, or spending more than the
+    // account holds.
+    if (isDecreaseRecord && finalValue !== null && finalValue < 0) {
+      setError(
+        isLiability
+          ? `還款金額超過目前負債（${formatCurrency(baseValue)}）`
+          : `支出金額超過目前餘額（${formatCurrency(baseValue)}）`
+      );
+      return;
+    }
     setError(null);
     setSubmitting(true);
 
     try {
       if (isLoan) {
-        const loanPayload = {
+        const loanTerms = {
           loanName: loanValues.loanName.trim() || subCategory,
-          totalAmount: parseFloat(loanValues.totalAmount) || 0,
           annualInterestRate: parseFloat(loanValues.annualInterestRate) || 0,
           termMonths: parseInt(loanValues.termMonths) || 0,
           startDate: new Date(loanValues.startDate).toISOString(),
           gracePeriodMonths: parseInt(loanValues.gracePeriodMonths) || 0,
           repaymentType: loanValues.repaymentType,
         };
-        if (isEdit && initialLoan) {
+        const loanAmount = parseFloat(loanValues.totalAmount) || 0;
+        if (isLoanEdit && initialLoan) {
           // Update the existing loan in place — POSTing here would create a
-          // second, duplicate loan entry instead of editing this one.
-          await apiRef.current.patch(`/api/loans/${initialLoan.id}`, loanPayload);
+          // second, duplicate loan entry instead of editing this one. The amount
+          // is the outstanding balance, sent only when the user changed it: the
+          // balance may have moved since this screen opened (a repayment, a 繳款
+          // 同步), and the untouched pre-fill must not overwrite that. Never
+          // `totalAmount` — the server reads that as the legacy principal echo.
+          await apiRef.current.patch(`/api/loans/${initialLoan.id}`, {
+            ...loanTerms,
+            ...(loanAmount !== initialLoan.balance ? { balance: loanAmount } : {}),
+          });
         } else {
           await apiRef.current.post("/api/loans", {
-            ...loanPayload,
+            ...loanTerms,
+            totalAmount: loanAmount,
             category: subCategory,
             includeInChart,
           });
@@ -518,6 +573,20 @@ export function EntryForm({
   // ── Render ────────────────────────────────────────────────────────────────────
   const accentColor = color === "#FFFFFF" ? "#374254" : color;
   const stockLocked = isEdit || lockStockPicker;
+  // Sign before the standard amount. Appending a record, it is the change to
+  // this entry's balance; creating a liability, the "−" marks the amount owed.
+  const amountSign = addRecord
+    ? isDecreaseRecord
+      ? "−"
+      : isLiability
+        ? "+"
+        : null
+    : isLiability
+      ? "−"
+      : null;
+  // Red when the amount counts against net worth: a debt, or money leaving an
+  // asset. A repayment lowers a debt, so it isn't.
+  const amountIsAdverse = addRecord ? isDecreaseRecord !== isLiability : isLiability;
 
   return (
     <SafeAreaView style={s.root}>
@@ -588,9 +657,9 @@ export function EntryForm({
                 {submitting ? (
                   <ActivityIndicator size="small" color="#ffffff" />
                 ) : (
-                  // 只改基本資料（名稱、納入圖表…）時沒有新增任何東西，寫「新增」
+                  // 編輯（基本資料，或貸款條件與餘額）時沒有新增任何東西，寫「新增」
                   // 會讓人以為這頁不用存、開關切了就生效，按返回就把改動丟掉了。
-                  <Text style={s.previewSaveText}>{editBasicInfoOnly ? "儲存" : "新增"}</Text>
+                  <Text style={s.previewSaveText}>{isEdit && !addRecord ? "儲存" : "新增"}</Text>
                 )}
               </TouchableOpacity>
             </View>
@@ -604,6 +673,7 @@ export function EntryForm({
                 <>
                   <LoanFormFields
                     values={loanValues}
+                    isEdit={isLoanEdit}
                     color={color}
                     onChange={(v) => {
                       setLoanValues(v);
@@ -833,25 +903,24 @@ export function EntryForm({
               ) : (
                 /* Standard balance */
                 <>
-                  {/* 收入/支出 toggle — asset entries only, add-record mode only. */}
-                  {addRecord && !isLiability && (
+                  {/* Add-record direction: 收入/支出, or 新增負債/還款 for a liability. */}
+                  {addRecord && (
                     <View style={s.modeRow}>
-                      {(
-                        [
-                          { type: "income" as const, label: "收入" },
-                          { type: "expense" as const, label: "支出" },
-                        ] satisfies { type: "income" | "expense"; label: string }[]
-                      ).map(({ type, label }) => (
+                      {recordDirections.map(({ direction, label }) => (
                         <TouchableOpacity
-                          key={type}
+                          key={direction}
                           onPress={() => {
-                            setRecordType(type);
+                            setRecordDirection(direction);
                             setError(null);
                           }}
-                          style={[s.modeBtn, recordType === type && s.modeBtnActive]}
+                          style={[s.modeBtn, recordDirection === direction && s.modeBtnActive]}
                           activeOpacity={0.7}
+                          accessibilityRole="button"
+                          accessibilityState={{ selected: recordDirection === direction }}
                         >
-                          <Text style={[s.modeText, recordType === type && s.modeTextActive]}>
+                          <Text
+                            style={[s.modeText, recordDirection === direction && s.modeTextActive]}
+                          >
                             {label}
                           </Text>
                         </TouchableOpacity>
@@ -859,17 +928,13 @@ export function EntryForm({
                     </View>
                   )}
                   <View style={s.row}>
-                    <Text style={s.rowLabel}>
-                      {addRecord ? "新增金額" : getBalanceLabel(topCategory)}
-                    </Text>
+                    <Text style={s.rowLabel}>{amountLabel}</Text>
                     <View style={s.rowRight}>
-                      {(isLiability || isExpenseRecord) && <Text style={s.minus}>−</Text>}
+                      {amountSign && (
+                        <Text style={[s.sign, amountIsAdverse && s.adverse]}>{amountSign}</Text>
+                      )}
                       <TextInput
-                        style={[
-                          s.bigInput,
-                          { textAlign: "right" },
-                          (isLiability || isExpenseRecord) && { color: "#ff3b30" },
-                        ]}
+                        style={[s.bigInput, { textAlign: "right" }, amountIsAdverse && s.adverse]}
                         value={balance}
                         onChangeText={(t) => {
                           setBalance(t);
@@ -880,12 +945,7 @@ export function EntryForm({
                         keyboardType="decimal-pad"
                         maxLength={MAX_AMOUNT_LENGTH}
                       />
-                      <View
-                        style={[
-                          s.badge,
-                          (isLiability || isExpenseRecord) && { backgroundColor: "#ff3b30" },
-                        ]}
-                      >
+                      <View style={[s.badge, amountIsAdverse && s.adverseBadge]}>
                         <Text style={s.badgeText}>TWD</Text>
                       </View>
                     </View>
@@ -1239,7 +1299,9 @@ const s = StyleSheet.create({
   },
   bigInput: { fontSize: 20, fontWeight: "600", color: "#1c1c1e", minWidth: 80 },
   dateText: { fontSize: 15, color: "#1c1c1e" },
-  minus: { fontSize: 20, fontWeight: "600", color: "#ff3b30" },
+  sign: { fontSize: 20, fontWeight: "600", color: "#1c1c1e" },
+  adverse: { color: "#ff3b30" },
+  adverseBadge: { backgroundColor: "#ff3b30" },
   badge: {
     backgroundColor: "#66788E",
     borderRadius: 20,

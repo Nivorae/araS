@@ -44,7 +44,9 @@ export default function EditEntryScreen() {
             initialLoan: {
               id: entry.loan.id,
               loanName: entry.loan.loanName,
-              totalAmount: entry.loan.totalAmount,
+              // The outstanding balance is the entry's value. `loan.totalAmount`
+              // is the principal saved at creation, which repayments never move.
+              balance: entry.value,
               annualInterestRate: entry.loan.annualInterestRate,
               termMonths: entry.loan.termMonths,
               startDate: entry.loan.startDate,

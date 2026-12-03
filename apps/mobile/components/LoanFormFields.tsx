@@ -20,9 +20,14 @@ interface Props {
   color: string;
   onChange: (v: LoanFormValues) => void;
   errors?: Partial<Record<keyof LoanFormValues, string>>;
+  /**
+   * Editing an existing loan: the amount field is then the CURRENT outstanding
+   * balance (`totalAmount` holds it), not the principal borrowed at creation.
+   */
+  isEdit?: boolean;
 }
 
-export function LoanFormFields({ values, color, onChange, errors }: Props) {
+export function LoanFormFields({ values, color, onChange, errors, isEdit = false }: Props) {
   const set = (key: keyof LoanFormValues) => (val: string) => onChange({ ...values, [key]: val });
   const accent = color === "#FFFFFF" ? "#374254" : color;
   const [showDatePicker, setShowDatePicker] = useState(false);
@@ -43,9 +48,9 @@ export function LoanFormFields({ values, color, onChange, errors }: Props) {
 
       <View style={s.sep} />
 
-      {/* Total amount */}
+      {/* Amount borrowed (create) / outstanding balance (edit) */}
       <View style={s.field}>
-        <Text style={s.label}>貸款金額</Text>
+        <Text style={s.label}>{isEdit ? "目前貸款餘額" : "貸款金額"}</Text>
         <TextInput
           style={s.numInput}
           value={values.totalAmount}

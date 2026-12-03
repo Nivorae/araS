@@ -15,7 +15,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { ArrowLeft, Calendar, Check } from "lucide-react-native";
 import * as Sentry from "@sentry/react-native";
-import { TRANSFER_TOP_CATEGORIES, type Entry } from "@repo/shared";
+import { LIABILITY_TOP_CATEGORIES, TRANSFER_TOP_CATEGORIES, type Entry } from "@repo/shared";
 import { DatePickerModal } from "@/components/DatePickerModal";
 import { useFinanceStore } from "@/store/financeStore";
 import { useFinanceActions } from "@/hooks/useFinanceActions";
@@ -23,6 +23,12 @@ import { useSheetBottomPadding } from "@/hooks/useSheetBottomPadding";
 import { ApiError } from "@/lib/api";
 import { formatCurrency, toIntegerDigits, formatThousands } from "@/lib/format";
 import { parseISODate, toISODate, todayISO, formatDisplayDate } from "@/lib/date";
+
+// A liability's value is the amount owed, so money moves it the opposite way to
+// an asset: paying into it is a repayment (the debt goes down), paying out of it
+// borrows more (the debt goes up by amount + fee). Same rule as the server's
+// transfer().
+const isLiability = (e: Entry) => LIABILITY_TOP_CATEGORIES.includes(e.topCategory);
 
 export default function TransferEntryScreen() {
   const sheetBottomPad = useSheetBottomPadding();
@@ -77,7 +83,10 @@ export default function TransferEntryScreen() {
     [candidates, toEntryId]
   );
   const amountValue = parseInt(amount, 10);
+  const feeValue = parseInt(fee, 10) || 0;
   const canSubmit = !!toEntryId && !isNaN(amountValue) && amountValue > 0 && !submitting;
+  // Repaying more than is owed is rejected by the server; say so before the tap.
+  const overpaysDebt = !!toEntry && isLiability(toEntry) && amountValue > toEntry.value;
 
   async function handleSubmit() {
     if (!entry || !toEntryId || !canSubmit) return;
@@ -87,7 +96,7 @@ export default function TransferEntryScreen() {
         fromEntryId: entry.id,
         toEntryId,
         amount: amountValue,
-        ...(fee ? { fee: parseInt(fee, 10) } : {}),
+        ...(feeValue > 0 ? { fee: feeValue } : {}),
         ...(note.trim() ? { note: note.trim() } : {}),
         createdAt: date,
       });
@@ -95,6 +104,13 @@ export default function TransferEntryScreen() {
     } catch (e) {
       if (e instanceof ApiError && e.code === "INSUFFICIENT_BALANCE") {
         Alert.alert("餘額不足", "來源項目的餘額不夠支付這筆轉帳（含手續費）。");
+      } else if (
+        e instanceof ApiError &&
+        (e.code === "INVALID_TRANSFER" || e.code === "VALIDATION_ERROR")
+      ) {
+        // An expected rejection (e.g. repaying more than is owed) with a zh-TW
+        // reason from the server — not a crash, so no Sentry report.
+        Alert.alert("無法轉帳", e.message);
       } else if (e instanceof ApiError && e.code === "NETWORK") {
         Alert.alert("網路連線中斷", "轉帳未完成，請確認網路後再試一次。");
       } else {
@@ -237,11 +253,23 @@ export default function TransferEntryScreen() {
           )}
 
           {toEntry && !isNaN(amountValue) && amountValue > 0 && (
-            <Text style={s.summary}>
-              {entry.name} 轉出 {formatCurrency(amountValue + (parseInt(fee, 10) || 0))}
-              {"　→　"}
-              {toEntry.name} 收到 {formatCurrency(amountValue)}
-            </Text>
+            <>
+              <Text style={s.summary}>
+                {entry.name}
+                {isLiability(entry) ? " 負債增加 " : " 轉出 "}
+                {formatCurrency(amountValue + feeValue)}
+                {"　→　"}
+                {toEntry.name}
+                {isLiability(toEntry) ? " 負債減少 " : " 收到 "}
+                {formatCurrency(amountValue)}
+                {isLiability(toEntry) ? "（還款）" : ""}
+              </Text>
+              {overpaysDebt && (
+                <Text style={[s.summary, s.summaryWarning]}>
+                  還款金額超過「{toEntry.name}」的剩餘負債（{formatCurrency(toEntry.value)}）
+                </Text>
+              )}
+            </>
           )}
         </ScrollView>
 
@@ -351,6 +379,7 @@ const s = StyleSheet.create({
     color: "#8e8e93",
     textAlign: "center",
   },
+  summaryWarning: { marginTop: 8, color: "#ff3b30" },
 
   footer: {
     paddingHorizontal: 16,
