@@ -135,8 +135,9 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       # The full audit report is ~500MB of JSON paths; the default heap OOMs
-      # (exit 134) and continue-on-error hides it, so the scan silently never ran.
+      # (exit 134). Blocking: a high or critical advisory fails the build.
+      # Deliberate exceptions are listed, with reasons, in
+      # docs/security/dependency-audit-exceptions.md.
       - run: pnpm audit --audit-level=high
-        continue-on-error: true
         env:
           NODE_OPTIONS: --max-old-space-size=8192
