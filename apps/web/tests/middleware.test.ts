@@ -60,6 +60,19 @@ describe("middleware", () => {
     expect(auth.protect).not.toHaveBeenCalled();
   });
 
+  it("sends a signed-in visitor from /welcome on to the app", async () => {
+    const res = await handler(signedIn("user_a"), new NextRequest("http://localhost/welcome"));
+
+    expect(res?.status).toBe(307);
+    expect(res?.headers.get("location")).toBe("http://localhost/assets");
+  });
+
+  it("shows /welcome to a signed-out visitor", async () => {
+    await expect(
+      handler(signedOut(), new NextRequest("http://localhost/welcome"))
+    ).resolves.toBeUndefined();
+  });
+
   it("answers 429 with the standard envelope once a user's write budget is spent", async () => {
     const auth = signedIn("user_writer");
     const req = () => new NextRequest("http://localhost/api/transactions", { method: "POST" });

@@ -213,6 +213,9 @@ importers:
       "@apple/app-store-server-library":
         specifier: ^3.1.0
         version: 3.1.0
+      "@clerk/localizations":
+        specifier: 4.6.1
+        version: 4.6.1(react-dom@19.2.4(react@19.2.4))(react@19.2.4)
       "@clerk/nextjs":
         specifier: ^7.3.2
         version: 7.3.2(next@15.5.29(@babel/core@7.29.0)(@opentelemetry/api@1.9.1)(@playwright/test@1.58.2)(babel-plugin-react-compiler@1.0.0)(react-dom@19.2.4(react@19.2.4))(react@19.2.4))(react-dom@19.2.4(react@19.2.4))(react@19.2.4)
@@ -1735,6 +1738,13 @@ packages:
         integrity: sha512-f5cZZy9CdmBl4/sY34YJNFqktZnWlal9qDBlEzl92nT5R6M21Ru/5R6vvoOg0G6+Zd2n07sQ3oBZANvBfMEy8g==,
       }
     engines: { node: ">=18.17.0" }
+
+  "@clerk/localizations@4.6.1":
+    resolution:
+      {
+        integrity: sha512-h1BUocpzBlzdXtnS7Wtyba8QQKVbibv3+h8B6Rs/xzdsgI9H9qvjkhfwXJlpY5oaiTt8ebOV6/eiFrN8XJhm6w==,
+      }
+    engines: { node: ">=20.9.0" }
 
   "@clerk/nextjs@7.3.2":
     resolution:
@@ -16352,6 +16362,13 @@ snapshots:
   "@clerk/localizations@3.37.9(react-dom@19.2.3(react@19.2.3))(react@19.2.3)":
     dependencies:
       "@clerk/types": 4.101.27(react-dom@19.2.3(react@19.2.3))(react@19.2.3)
+    transitivePeerDependencies:
+      - react
+      - react-dom
+
+  "@clerk/localizations@4.6.1(react-dom@19.2.4(react@19.2.4))(react@19.2.4)":
+    dependencies:
+      "@clerk/shared": 4.10.1(react-dom@19.2.4(react@19.2.4))(react@19.2.4)
     transitivePeerDependencies:
       - react
       - react-dom

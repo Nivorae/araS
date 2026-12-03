@@ -17,7 +17,7 @@ const NAV_LINK =
 const FOOTER_LINK = "transition-colors hover:text-[#1c1c1e]";
 
 /** Sticky top bar: logo (home), 隱私政策, 網頁版 and the App Store download. */
-export function SiteHeader({ webAppHref = "/welcome" }: { webAppHref?: string }) {
+export function SiteHeader() {
   return (
     <header className="sticky top-0 z-50 border-b border-black/5 bg-white/80 backdrop-blur-xl">
       <nav
@@ -35,7 +35,8 @@ export function SiteHeader({ webAppHref = "/welcome" }: { webAppHref?: string })
           <Link href="/privacy" className={`hidden sm:block ${NAV_LINK}`}>
             隱私政策
           </Link>
-          <Link href={webAppHref} className={NAV_LINK}>
+          {/* Signed-in visitors are sent on to /assets by middleware.ts. */}
+          <Link href="/welcome" className={NAV_LINK}>
             網頁版
           </Link>
           <a

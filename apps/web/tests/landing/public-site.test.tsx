@@ -15,7 +15,15 @@ import { LANDING_FAQ } from "../../app/landing-faq";
 import { SUPPORT_FAQ } from "../../app/support/support-faq";
 import { APP_STORE_URL, OG_IMAGE } from "../../lib/site-url";
 
-vi.mock("@clerk/nextjs", () => ({ useAuth: () => ({ isSignedIn: false }) }));
+// The public pages render outside ClerkProvider (it lives in
+// app/(app)/layout.tsx), so a Clerk hook on one of them would throw in the
+// browser. Make it throw here too.
+vi.mock("@clerk/nextjs", () => {
+  const outsideProvider = () => {
+    throw new Error("public pages render without ClerkProvider");
+  };
+  return { useAuth: outsideProvider, useUser: outsideProvider, useClerk: outsideProvider };
+});
 
 vi.mock("next/image", () => ({
   default: ({ src, alt, className }: { src: string; alt: string; className?: string }) => (
@@ -62,6 +70,12 @@ describe("homepage", () => {
     const app = jsonLdNodes(renderHome()).find((n) => n["@type"] === "SoftwareApplication");
     const mobile = readJson("../../../mobile/app.json") as { expo: { version: string } };
     expect(app?.softwareVersion).toBe(mobile.expo.version);
+  });
+
+  it("loads without Clerk: no provider in the root layout, 網頁版 goes to /welcome", () => {
+    const rootLayout = readFileSync(path.resolve(__dirname, "../../app/layout.tsx"), "utf8");
+    expect(rootLayout).not.toMatch(/@clerk\//);
+    expect(renderHome()).toMatch(/<a [^>]*href="\/welcome"[^>]*>網頁版<\/a>/);
   });
 
   it("server-renders everything visible, nothing at opacity 0 waiting for JavaScript", () => {

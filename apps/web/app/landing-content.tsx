@@ -2,7 +2,6 @@
 
 import { useState, type CSSProperties } from "react";
 import Image from "next/image";
-import { useAuth } from "@clerk/nextjs";
 import {
   Wallet,
   Scale,
@@ -227,7 +226,7 @@ export function LandingContent({ year }: { year: number }) {
     // overflow-x-clip, not -hidden: "hidden" makes this div a scroll container,
     // which the sticky header would then stick to instead of the viewport.
     <div className="min-h-screen overflow-x-clip bg-white text-[#1c1c1e]">
-      <NavBar />
+      <SiteHeader />
       <main>
         <Hero />
         <Showcase />
@@ -238,13 +237,6 @@ export function LandingContent({ year }: { year: number }) {
       <SiteFooter year={year} />
     </div>
   );
-}
-
-/* --------------------------------- Nav ------------------------------------ */
-
-function NavBar() {
-  const { isSignedIn } = useAuth();
-  return <SiteHeader webAppHref={isSignedIn ? "/assets" : "/welcome"} />;
 }
 
 /* -------------------------------- Hero ------------------------------------ */
