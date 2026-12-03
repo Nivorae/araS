@@ -26,6 +26,16 @@ export const MAX_NOTE_LENGTH = 200;
 // ISO timestamps are 24 chars; leaves room for offsets without allowing junk.
 export const MAX_DATE_LENGTH = 40;
 
+// Largest magnitude accepted for any amount or unit count. Far above any real
+// personal balance, below Number.MAX_SAFE_INTEGER, and well inside the
+// DECIMAL(65,30) columns — so an absurd value is a 400 at the schema rather
+// than a database error (a 500 plus a Sentry event) at write time.
+export const MAX_AMOUNT = 1e15;
+
+// 50 years. Every loan calculation walks the schedule month by month, so an
+// unbounded term (2^31 months) let one request exhaust the server's memory.
+export const MAX_LOAN_TERM_MONTHS = 600;
+
 // A recurrence's startDate may be back-dated at most this far. process()
 // back-fills every missed run, so this bounds how many rows one call writes
 // (≈53 for the most frequent schedule, WEEKLY).

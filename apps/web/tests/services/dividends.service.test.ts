@@ -1,30 +1,22 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import { Prisma } from "@prisma/client";
+import { createFakePrisma, type FakePrisma } from "../helpers/fake-prisma";
 
-vi.mock("@/lib/prisma", () => ({
-  prisma: {
-    $transaction: vi.fn(async (arg) => (Array.isArray(arg) ? Promise.all(arg) : arg(txMock))),
-    dividend: { findMany: vi.fn(), findFirst: vi.fn() },
-    entry: { findMany: vi.fn() },
-  },
-}));
-
+// Behavioural tests against an in-memory Prisma: each asserts the balances,
+// history rows and transactions a dividend operation leaves behind, not the
+// sequence of calls that produced them.
+const h = vi.hoisted(() => {
+  const state = { fake: null as unknown as { client: Record<string, unknown> } };
+  return {
+    state,
+    prisma: new Proxy({}, { get: (_t, key) => state.fake.client[key as string] }),
+  };
+});
+vi.mock("@/lib/prisma", () => ({ prisma: h.prisma }));
 vi.mock("@/services/entitlements.service", () => ({
   entitlementsService: { isPremium: vi.fn() },
 }));
 
-vi.mock("@/lib/serialize", () => ({
-  d: (v: unknown) => Number(v),
-  dn: (v: unknown) => (v == null ? null : Number(v)),
-}));
-
-const txMock = {
-  entry: { findFirst: vi.fn(), update: vi.fn() },
-  entryHistory: { create: vi.fn(), findFirst: vi.fn(), delete: vi.fn(), updateMany: vi.fn() },
-  dividend: { create: vi.fn(), update: vi.fn(), delete: vi.fn(), findFirst: vi.fn() },
-  transaction: { create: vi.fn(), deleteMany: vi.fn() },
-};
-
-import { prisma } from "@/lib/prisma";
 import { entitlementsService } from "../../services/entitlements.service";
 import {
   dividendsService,
@@ -34,584 +26,375 @@ import {
 } from "../../services/dividends.service";
 
 const USER_ID = "user_test123";
-const STOCK = {
-  id: "stock-1",
-  userId: USER_ID,
-  name: "台積電",
-  subCategory: "台股",
-  stockCode: "2330",
-  topCategory: "投資",
-  value: 100000,
-};
-const BANK = {
-  id: "bank-1",
-  userId: USER_ID,
-  name: "國泰世華",
-  subCategory: "金融卡",
-  topCategory: "流動資金",
-  value: 50000,
-};
+let fake: FakePrisma;
+let STOCK: string;
+let BANK: string;
 
-function dividendRow(over: Record<string, unknown> = {}) {
-  return {
-    id: "div-1",
-    entryId: STOCK.id,
-    userId: USER_ID,
-    payDate: new Date("2026-08-13"),
-    amount: 1200,
-    perShare: null,
-    shares: null,
-    note: null,
-    bankEntryId: null,
-    bankHistoryId: null,
-    transactionId: null,
-    reinvestedAt: null,
-    reinvestAmount: null,
-    reinvestPrice: null,
-    reinvestUnits: null,
-    reinvestHistoryId: null,
-    reinvestBankHistoryId: null,
-    createdAt: new Date("2026-08-13"),
-    ...over,
-  };
+function seed(data: Record<string, unknown>) {
+  const entry = fake.seedEntry({ userId: USER_ID, ...data });
+  fake.seedHistory({ entryId: entry.id, delta: data.value, balance: data.value });
+  return entry.id as string;
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  vi.mocked(entitlementsService.isPremium).mockResolvedValue(true);
+  fake = createFakePrisma();
+  h.state.fake = fake;
+  STOCK = seed({
+    name: "台積電",
+    topCategory: "投資",
+    subCategory: "台股",
+    stockCode: "2330",
+    value: 100000,
+  });
+  BANK = seed({ name: "國泰世華", topCategory: "流動資金", subCategory: "金融卡", value: 50000 });
+});
+
+const dividendRow = (id: string) => fake.tables.dividend!.find((d) => d.id === id)!;
+const historyRows = (entryId: string) =>
+  fake.tables.entryHistory!.filter((r) => r.entryId === entryId);
+
+async function createWithBank(over: Record<string, unknown> = {}) {
+  return dividendsService.create(
+    {
+      entryId: STOCK,
+      payDate: "2026-08-13",
+      amount: 1200,
+      bankEntryId: BANK,
+      recordIncome: false,
+      ...over,
+    },
+    USER_ID
+  );
 }
 
 describe("DividendsService.create", () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    vi.mocked(entitlementsService.isPremium).mockResolvedValue(true);
-    txMock.entry.findFirst.mockImplementation(async ({ where }: { where: { id: string } }) =>
-      where.id === STOCK.id ? STOCK : where.id === BANK.id ? BANK : null
-    );
-    txMock.entryHistory.create.mockResolvedValue({ id: "hist-1" });
-    txMock.dividend.create.mockResolvedValue(dividendRow());
-    txMock.dividend.update.mockResolvedValue(dividendRow());
-    txMock.transaction.create.mockResolvedValue({ id: "tx-1" });
-  });
-
   it("rejects a non-premium user before touching the database", async () => {
     vi.mocked(entitlementsService.isPremium).mockResolvedValue(false);
     await expect(
       dividendsService.create(
-        { entryId: STOCK.id, payDate: "2026-08-13", amount: 1200, recordIncome: true },
+        { entryId: STOCK, payDate: "2026-08-13", amount: 1200, recordIncome: true },
         USER_ID
       )
     ).rejects.toBeInstanceOf(PremiumRequiredError);
-    expect(txMock.dividend.create).not.toHaveBeenCalled();
+    expect(fake.tables.dividend).toHaveLength(0);
   });
 
   it("writes no entry history when no bank account is given", async () => {
+    const before = fake.tables.entryHistory!.length;
     await dividendsService.create(
-      { entryId: STOCK.id, payDate: "2026-08-13", amount: 1200, recordIncome: false },
+      { entryId: STOCK, payDate: "2026-08-13", amount: 1200, recordIncome: false },
       USER_ID
     );
-    expect(txMock.entryHistory.create).not.toHaveBeenCalled();
-    expect(txMock.entry.update).not.toHaveBeenCalled();
+    expect(fake.tables.entryHistory).toHaveLength(before);
+    expect(fake.value(STOCK)).toBe(100000);
   });
 
   it("accepts a 海外股票 entry", async () => {
-    const overseas = { ...STOCK, id: "stock-uk", subCategory: "海外股票", stockCode: "VWRA.L" };
-    txMock.entry.findFirst.mockResolvedValue(overseas);
-
+    const overseas = seed({
+      name: "VWRA",
+      topCategory: "投資",
+      subCategory: "海外股票",
+      stockCode: "VWRA.L",
+      value: 30000,
+    });
     await dividendsService.create(
-      { entryId: overseas.id, payDate: "2026-08-13", amount: 800, recordIncome: false },
+      { entryId: overseas, payDate: "2026-08-13", amount: 800, recordIncome: false },
       USER_ID
     );
-
-    expect(txMock.dividend.create).toHaveBeenCalled();
+    expect(fake.tables.dividend).toHaveLength(1);
   });
 
   it("rejects an investment entry that is not a stock", async () => {
-    txMock.entry.findFirst.mockResolvedValue({ ...STOCK, subCategory: "其他投資" });
-
+    const fund = seed({ name: "其他", topCategory: "投資", subCategory: "其他投資", value: 1 });
     await expect(
       dividendsService.create(
-        { entryId: STOCK.id, payDate: "2026-08-13", amount: 800, recordIncome: false },
+        { entryId: fund, payDate: "2026-08-13", amount: 800, recordIncome: false },
         USER_ID
       )
     ).rejects.toBeInstanceOf(ConflictError);
   });
 
   it("credits the bank entry when a bank account is given", async () => {
-    await dividendsService.create(
-      {
-        entryId: STOCK.id,
-        payDate: "2026-08-13",
-        amount: 1200,
-        bankEntryId: BANK.id,
-        recordIncome: false,
-      },
-      USER_ID
-    );
-    expect(txMock.entryHistory.create).toHaveBeenCalledWith({
-      data: expect.objectContaining({ entryId: BANK.id, delta: 1200, balance: 51200 }),
-    });
-    expect(txMock.entry.update).toHaveBeenCalledWith({
-      where: { id: BANK.id },
-      data: { value: 51200 },
-    });
+    await createWithBank();
+    expect(fake.value(BANK)).toBe(51200);
+    expect(fake.ledger(BANK).at(-1)).toEqual([1200, 51200]);
+    expect(historyRows(BANK).at(-1)!.note).toBe("台積電 股利");
   });
 
   it("records an income transaction when recordIncome is true", async () => {
     await dividendsService.create(
-      { entryId: STOCK.id, payDate: "2026-08-13", amount: 1200, recordIncome: true },
+      { entryId: STOCK, payDate: "2026-08-13", amount: 1200, recordIncome: true },
       USER_ID
     );
-    expect(txMock.transaction.create).toHaveBeenCalledWith({
-      data: expect.objectContaining({
-        userId: USER_ID,
-        type: "income",
-        category: "股利",
-        source: "台積電",
-        amount: 1200,
-      }),
+    expect(fake.tables.transaction).toHaveLength(1);
+    expect(fake.tables.transaction![0]).toMatchObject({
+      userId: USER_ID,
+      type: "income",
+      category: "股利",
+      source: "台積電",
     });
+    expect(Number(fake.tables.transaction![0]!.amount)).toBe(1200);
   });
 
   it("rejects a stock entry owned by someone else", async () => {
-    const OTHER_USER_ID = "user_other456";
-    txMock.entry.findFirst.mockImplementation(
-      async ({ where }: { where: { id: string; userId: string } }) =>
-        where.id === STOCK.id && where.userId === USER_ID ? STOCK : null
-    );
     await expect(
       dividendsService.create(
-        { entryId: STOCK.id, payDate: "2026-08-13", amount: 1200, recordIncome: true },
-        OTHER_USER_ID
+        { entryId: STOCK, payDate: "2026-08-13", amount: 1200, recordIncome: true },
+        "user_other456"
       )
-    ).rejects.toThrow();
-    expect(txMock.entry.findFirst).toHaveBeenCalledWith({
-      where: { id: STOCK.id, userId: OTHER_USER_ID },
-    });
+    ).rejects.toBeInstanceOf(NotFoundError);
+    expect(fake.tables.dividend).toHaveLength(0);
   });
 
   it("rejects a bank entry that is not 流動資金", async () => {
-    txMock.entry.findFirst.mockImplementation(async ({ where }: { where: { id: string } }) =>
-      where.id === STOCK.id ? STOCK : { ...BANK, topCategory: "投資" }
-    );
-    await expect(
-      dividendsService.create(
-        {
-          entryId: STOCK.id,
-          payDate: "2026-08-13",
-          amount: 1200,
-          bankEntryId: BANK.id,
-          recordIncome: false,
-        },
-        USER_ID
-      )
-    ).rejects.toThrow();
+    const notCash = seed({ name: "基金", topCategory: "投資", subCategory: "基金", value: 10 });
+    await expect(createWithBank({ bankEntryId: notCash })).rejects.toBeInstanceOf(ConflictError);
   });
 
-  // FIX FOR FINDING 6 (final review, mirrors Ruling R5's stock-leg pattern) —
-  // the previous version of this file had no bank-leg ownership test at all;
-  // the closest test above only proves a category mismatch throws. Make the
-  // mock leg-aware by BOTH id and userId (the bank row exists, but only for
-  // its real owner, not for USER_ID), and assert the exact `where` clause
-  // `findFirst` was called with, so this actually proves the `userId`
-  // predicate reaches Prisma for the bank leg too — not just that some
-  // lookup happened and returned null.
   it("rejects a bank entry owned by someone else", async () => {
-    const REAL_BANK_OWNER = "user_other789";
-    txMock.entry.findFirst.mockImplementation(
-      async ({ where }: { where: { id: string; userId: string } }) => {
-        if (where.id === STOCK.id && where.userId === USER_ID) return STOCK;
-        if (where.id === BANK.id && where.userId === REAL_BANK_OWNER) return BANK;
-        return null;
-      }
+    const theirBank = fake.seedEntry({
+      userId: "user_other789",
+      name: "別人的帳戶",
+      topCategory: "流動資金",
+      subCategory: "金融卡",
+      value: 9999,
+    }).id as string;
+    await expect(createWithBank({ bankEntryId: theirBank })).rejects.toBeInstanceOf(NotFoundError);
+    expect(fake.value(theirBank)).toBe(9999);
+  });
+
+  it("locks the stock and the bank entry", async () => {
+    await createWithBank();
+    expect(fake.lockCalls).toEqual(
+      expect.arrayContaining([
+        [STOCK, USER_ID],
+        [BANK, USER_ID],
+      ])
     );
-    await expect(
-      dividendsService.create(
-        {
-          entryId: STOCK.id,
-          payDate: "2026-08-13",
-          amount: 1200,
-          bankEntryId: BANK.id,
-          recordIncome: false,
-        },
-        USER_ID
-      )
-    ).rejects.toThrow();
-    expect(txMock.entry.findFirst).toHaveBeenCalledWith({
-      where: { id: BANK.id, userId: USER_ID },
-    });
   });
 });
 
 describe("DividendsService.delete", () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    txMock.entryHistory.findFirst.mockImplementation(
-      async ({
-        where,
-        orderBy,
-      }: {
-        where: { id?: string; entryId?: string };
-        orderBy?: unknown;
-      }) => {
-        // 沖銷時先讀被刪的那一筆，再讀剩下的最後一筆來回推 Entry.value。
-        if (where.id)
-          return { id: where.id, entryId: BANK.id, delta: 1200, createdAt: new Date("2026-08-13") };
-        if (orderBy)
-          return {
-            id: "hist-prev",
-            entryId: BANK.id,
-            delta: 0,
-            balance: 50000,
-            createdAt: new Date("2026-08-01"),
-          };
-        return null;
-      }
-    );
-  });
-
   it("reverses the bank credit and deletes the income transaction", async () => {
-    txMock.dividend.findFirst.mockResolvedValue(
-      dividendRow({ bankEntryId: BANK.id, bankHistoryId: "hist-1", transactionId: "tx-1" })
-    );
+    const div = await createWithBank({ recordIncome: true });
+    await dividendsService.delete(div.id, USER_ID);
 
-    await dividendsService.delete("div-1", USER_ID);
-
-    expect(txMock.entryHistory.delete).toHaveBeenCalledWith({ where: { id: "hist-1" } });
-    expect(txMock.entryHistory.updateMany).toHaveBeenCalledWith({
-      where: { entryId: BANK.id, createdAt: { gt: new Date("2026-08-13") } },
-      data: { balance: { increment: -1200 } },
-    });
-    expect(txMock.entry.update).toHaveBeenCalledWith({
-      where: { id: BANK.id },
-      data: { value: 50000 },
-    });
-    expect(txMock.transaction.deleteMany).toHaveBeenCalledWith({
-      where: { id: "tx-1", userId: USER_ID },
-    });
-    expect(txMock.dividend.delete).toHaveBeenCalledWith({ where: { id: "div-1" } });
+    expect(fake.value(BANK)).toBe(50000);
+    expect(fake.ledger(BANK)).toEqual([[50000, 50000]]);
+    expect(fake.tables.transaction).toHaveLength(0);
+    expect(fake.tables.dividend).toHaveLength(0);
   });
 
   it("reverses both legs of a reinvested dividend", async () => {
-    // Leg-aware mock: each historyId maps to the entry + delta it actually
-    // wrote, in real write order (bank credit, then bank debit, then stock
-    // credit), so this test can tell the three legs apart instead of treating
-    // them as interchangeable bank rows.
-    const bankCreditLeg = {
-      entryId: BANK.id,
-      delta: 1200,
-      createdAt: new Date("2026-08-13T00:00:00Z"),
-    };
-    const bankDebitLeg = {
-      entryId: BANK.id,
-      delta: -1200,
-      createdAt: new Date("2026-08-14T00:00:00Z"),
-    };
-    const stockCreditLeg = {
-      entryId: STOCK.id,
-      delta: 1200,
-      createdAt: new Date("2026-08-14T00:00:01Z"),
-    };
-    const LEGS: Record<string, { entryId: string; delta: number; createdAt: Date }> = {
-      "hist-1": bankCreditLeg,
-      "hist-bank-debit": bankDebitLeg,
-      "hist-stock": stockCreditLeg,
-    };
-    txMock.entryHistory.findFirst.mockImplementation(
-      async ({
-        where,
-        orderBy,
-      }: {
-        where: { id?: string; entryId?: string };
-        orderBy?: unknown;
-      }) => {
-        if (where.id) return { id: where.id, ...LEGS[where.id] };
-        if (orderBy)
-          return {
-            id: "hist-prev",
-            entryId: where.entryId,
-            delta: 0,
-            balance: where.entryId === BANK.id ? 50000 : 100000,
-            createdAt: new Date("2026-08-01"),
-          };
-        return null;
-      }
-    );
+    const div = await createWithBank();
+    await dividendsService.reinvest(div.id, { amount: 1200, price: 600 }, USER_ID);
+    expect(fake.value(STOCK)).toBe(101200);
 
-    txMock.dividend.findFirst.mockResolvedValue(
-      dividendRow({
-        bankEntryId: BANK.id,
-        bankHistoryId: "hist-1",
-        reinvestedAt: new Date("2026-08-14"),
-        reinvestHistoryId: "hist-stock",
-        reinvestBankHistoryId: "hist-bank-debit",
-      })
-    );
+    await dividendsService.delete(div.id, USER_ID);
 
-    await dividendsService.delete("div-1", USER_ID);
+    expect(fake.value(BANK)).toBe(50000);
+    expect(fake.value(STOCK)).toBe(100000);
+    expect(fake.ledger(BANK)).toEqual([[50000, 50000]]);
+    expect(fake.ledger(STOCK)).toEqual([[100000, 100000]]);
+  });
 
-    // Ordering is real, not order-insensitive: unwind reverses the two
-    // reinvest legs before the original credit leg (reverse write order).
-    const deletedIds = txMock.entryHistory.delete.mock.calls.map((c) => c[0].where.id);
-    expect(deletedIds).toEqual(["hist-stock", "hist-bank-debit", "hist-1"]);
+  it("keeps later records consistent when an earlier credit is removed", async () => {
+    const div = await createWithBank();
+    fake.seedHistory({ entryId: BANK, delta: -200, balance: 51000 });
+    fake.tables.entry!.find((e) => e.id === BANK)!.value = new Prisma.Decimal(51000);
 
-    // Stock credit leg (delta +1200) reversed.
-    expect(txMock.entryHistory.updateMany).toHaveBeenCalledWith({
-      where: { entryId: STOCK.id, createdAt: { gt: stockCreditLeg.createdAt } },
-      data: { balance: { increment: -1200 } },
-    });
-    // Bank debit leg (delta -1200) reversed — increment is positive.
-    expect(txMock.entryHistory.updateMany).toHaveBeenCalledWith({
-      where: { entryId: BANK.id, createdAt: { gt: bankDebitLeg.createdAt } },
-      data: { balance: { increment: 1200 } },
-    });
-    // Bank credit leg (delta +1200) reversed.
-    expect(txMock.entryHistory.updateMany).toHaveBeenCalledWith({
-      where: { entryId: BANK.id, createdAt: { gt: bankCreditLeg.createdAt } },
-      data: { balance: { increment: -1200 } },
-    });
+    await dividendsService.delete(div.id, USER_ID);
 
-    // Entry.value recomputed for both affected entries, not only the bank.
-    expect(txMock.entry.update).toHaveBeenCalledWith({
-      where: { id: BANK.id },
-      data: { value: 50000 },
-    });
-    expect(txMock.entry.update).toHaveBeenCalledWith({
-      where: { id: STOCK.id },
-      data: { value: 100000 },
-    });
+    expect(fake.ledger(BANK)).toEqual([
+      [50000, 50000],
+      [-200, 49800],
+    ]);
+    expect(fake.value(BANK)).toBe(49800);
   });
 
   it("throws NotFoundError for another user's dividend", async () => {
-    txMock.dividend.findFirst.mockResolvedValue(null);
-    await expect(dividendsService.delete("div-1", USER_ID)).rejects.toBeInstanceOf(NotFoundError);
+    const div = await createWithBank();
+    await expect(dividendsService.delete(div.id, "user_other")).rejects.toBeInstanceOf(
+      NotFoundError
+    );
+    expect(fake.value(BANK)).toBe(51200);
   });
 
   it("sets the entry value to 0 when no history remains", async () => {
-    txMock.dividend.findFirst.mockResolvedValue(
-      dividendRow({ bankEntryId: BANK.id, bankHistoryId: "hist-1" })
-    );
-    txMock.entryHistory.findFirst.mockImplementation(
-      async ({ where, orderBy }: { where: { id?: string }; orderBy?: unknown }) => {
-        if (where.id)
-          return { id: "hist-1", entryId: BANK.id, delta: 1200, createdAt: new Date("2026-08-13") };
-        if (orderBy) return null;
-        return null;
-      }
-    );
+    const empty = fake.seedEntry({
+      userId: USER_ID,
+      name: "新帳戶",
+      topCategory: "流動資金",
+      subCategory: "金融卡",
+      value: 0,
+    }).id as string;
+    const div = await createWithBank({ bankEntryId: empty });
+    expect(fake.value(empty)).toBe(1200);
 
-    await dividendsService.delete("div-1", USER_ID);
+    await dividendsService.delete(div.id, USER_ID);
 
-    expect(txMock.entry.update).toHaveBeenCalledWith({
-      where: { id: BANK.id },
-      data: { value: 0 },
-    });
+    expect(fake.value(empty)).toBe(0);
+    expect(fake.ledger(empty)).toEqual([]);
   });
 });
 
 describe("DividendsService.reinvest", () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    vi.mocked(entitlementsService.isPremium).mockResolvedValue(true);
-    txMock.entry.findFirst.mockImplementation(async ({ where }: { where: { id: string } }) =>
-      where.id === STOCK.id ? STOCK : where.id === BANK.id ? BANK : null
-    );
-    txMock.entryHistory.create.mockResolvedValue({ id: "hist-new" });
-    txMock.dividend.update.mockResolvedValue(
-      dividendRow({
-        reinvestedAt: new Date("2026-08-14"),
-        reinvestAmount: 1200,
-        reinvestPrice: 600,
-        reinvestUnits: 2,
-      })
-    );
-  });
-
   it("debits the bank and credits the stock with derived units", async () => {
-    txMock.dividend.findFirst.mockResolvedValue(
-      dividendRow({ bankEntryId: BANK.id, bankHistoryId: "hist-1" })
-    );
+    const div = await createWithBank();
 
-    await dividendsService.reinvest("div-1", { amount: 1200, price: 600 }, USER_ID);
+    await dividendsService.reinvest(div.id, { amount: 1200, price: 600 }, USER_ID);
 
-    expect(txMock.entryHistory.create).toHaveBeenNthCalledWith(1, {
-      data: expect.objectContaining({ entryId: BANK.id, delta: -1200, balance: 48800 }),
-    });
-    expect(txMock.entryHistory.create).toHaveBeenNthCalledWith(2, {
-      data: expect.objectContaining({ entryId: STOCK.id, delta: 1200, units: 2, balance: 101200 }),
-    });
+    expect(fake.value(BANK)).toBe(50000);
+    expect(fake.value(STOCK)).toBe(101200);
+    const stockLeg = historyRows(STOCK).at(-1)!;
+    expect(Number(stockLeg.units)).toBe(2);
+    expect(stockLeg.note).toBe("股利再投資");
   });
 
   it("skips the bank leg when the dividend has no bank account", async () => {
-    txMock.dividend.findFirst.mockResolvedValue(dividendRow());
-
-    await dividendsService.reinvest("div-1", { amount: 1200, price: 600 }, USER_ID);
-
-    const entryIds = txMock.entryHistory.create.mock.calls.map((c) => c[0].data.entryId);
-    expect(entryIds).toEqual([STOCK.id]);
+    const div = await dividendsService.create(
+      { entryId: STOCK, payDate: "2026-08-13", amount: 1200, recordIncome: false },
+      USER_ID
+    );
+    await dividendsService.reinvest(div.id, { amount: 1200, price: 600 }, USER_ID);
+    expect(fake.value(BANK)).toBe(50000);
+    expect(fake.value(STOCK)).toBe(101200);
   });
 
   it("rejects reinvesting the same dividend twice", async () => {
-    txMock.dividend.findFirst.mockResolvedValue(
-      dividendRow({ reinvestedAt: new Date("2026-08-14") })
-    );
+    const div = await createWithBank();
+    await dividendsService.reinvest(div.id, { amount: 1200, price: 600 }, USER_ID);
+    const rows = fake.tables.entryHistory!.length;
 
     await expect(
-      dividendsService.reinvest("div-1", { amount: 1200, price: 600 }, USER_ID)
+      dividendsService.reinvest(div.id, { amount: 1200, price: 600 }, USER_ID)
     ).rejects.toBeInstanceOf(ConflictError);
-    expect(txMock.entryHistory.create).not.toHaveBeenCalled();
+    expect(fake.tables.entryHistory).toHaveLength(rows);
+    expect(fake.value(STOCK)).toBe(101200);
   });
 
   it("rejects an amount larger than the dividend", async () => {
-    txMock.dividend.findFirst.mockResolvedValue(dividendRow());
-
+    const div = await createWithBank();
     await expect(
-      dividendsService.reinvest("div-1", { amount: 5000, price: 600 }, USER_ID)
+      dividendsService.reinvest(div.id, { amount: 5000, price: 600 }, USER_ID)
     ).rejects.toBeInstanceOf(ConflictError);
-    expect(txMock.entryHistory.create).not.toHaveBeenCalled();
+    expect(fake.value(STOCK)).toBe(100000);
   });
 
   it("rejects a non-premium user", async () => {
+    const div = await createWithBank();
     vi.mocked(entitlementsService.isPremium).mockResolvedValue(false);
     await expect(
-      dividendsService.reinvest("div-1", { amount: 1200, price: 600 }, USER_ID)
+      dividendsService.reinvest(div.id, { amount: 1200, price: 600 }, USER_ID)
     ).rejects.toBeInstanceOf(PremiumRequiredError);
   });
 });
 
 describe("DividendsService.update", () => {
-  // Stateful bank fixture representing the post-original-credit state (BANK
-  // was 50000 before the original 1200 credit; update() is called with the
-  // account already sitting at 51200). Mutable so entry.findFirst/entry.update
-  // behave like the real DB: entry.update writes the value back, so a call
-  // that reads AFTER unwind sees what reverseHistory just wrote (50000), while
-  // a call that reads BEFORE unwind would still see the stale 51200. This is
-  // what makes the ordering of requireCashEntry vs unwind observable.
-  let bankValue = 51200;
+  it("unwinds the old posting and replays the new amount", async () => {
+    const div = await createWithBank({ recordIncome: true });
 
-  beforeEach(() => {
-    vi.clearAllMocks();
-    bankValue = 51200;
-    vi.mocked(entitlementsService.isPremium).mockResolvedValue(true);
-    txMock.entry.findFirst.mockImplementation(async ({ where }: { where: { id: string } }) =>
-      where.id === STOCK.id ? STOCK : where.id === BANK.id ? { ...BANK, value: bankValue } : null
-    );
-    txMock.entry.update.mockImplementation(
-      async ({ data }: { where: { id: string }; data: { value: number } }) => {
-        bankValue = data.value;
-        return { id: BANK.id, value: bankValue };
-      }
-    );
-    txMock.entryHistory.create.mockResolvedValue({ id: "hist-new" });
-    txMock.entryHistory.findFirst.mockImplementation(
-      async ({ where, orderBy }: { where: { id?: string }; orderBy?: unknown }) => {
-        if (where.id)
-          return { id: where.id, entryId: BANK.id, delta: 1200, createdAt: new Date("2026-08-13") };
-        if (orderBy)
-          return {
-            id: "hist-prev",
-            entryId: BANK.id,
-            delta: 0,
-            balance: 50000,
-            createdAt: new Date("2026-08-01"),
-          };
-        return null;
-      }
-    );
-    txMock.dividend.update.mockResolvedValue(dividendRow({ amount: 2000 }));
+    await dividendsService.update(div.id, { amount: 2000 }, USER_ID);
+
+    expect(fake.value(BANK)).toBe(52000);
+    expect(fake.ledger(BANK)).toEqual([
+      [50000, 50000],
+      [2000, 52000],
+    ]);
+    expect(fake.tables.transaction).toHaveLength(1);
+    expect(Number(fake.tables.transaction![0]!.amount)).toBe(2000);
   });
 
-  it("unwinds the old posting and replays the new amount", async () => {
-    txMock.dividend.findFirst.mockResolvedValue(
-      dividendRow({ bankEntryId: BANK.id, bankHistoryId: "hist-1", transactionId: "tx-1" })
-    );
+  it("keeps the bank credit on the day it was first posted", async () => {
+    const div = await createWithBank();
+    const postedAt = historyRows(BANK).at(-1)!.createdAt as Date;
 
-    await dividendsService.update("div-1", { amount: 2000 }, USER_ID);
+    await dividendsService.update(div.id, { note: "現金股利" }, USER_ID);
 
-    expect(txMock.entryHistory.delete).toHaveBeenCalledWith({ where: { id: "hist-1" } });
-    expect(txMock.transaction.deleteMany).toHaveBeenCalledWith({
-      where: { id: "tx-1", userId: USER_ID },
-    });
-    // The bank was at 51200 when update() was called, but unwind() reverses
-    // the old 1200 credit first (entry.update writes it back to 50000), so
-    // the replay must post against 50000, not the stale pre-unwind 51200.
-    // If requireCashEntry ever ran before unwind, this would be 53200.
-    expect(txMock.entryHistory.create).toHaveBeenCalledWith({
-      data: expect.objectContaining({ entryId: BANK.id, delta: 2000, balance: 52000 }),
-    });
+    const replayed = fake.tables.entryHistory!.find(
+      (r) => r.id === dividendRow(div.id).bankHistoryId
+    )!;
+    expect((replayed.createdAt as Date).getTime()).toBe(postedAt.getTime());
+    expect(fake.value(BANK)).toBe(51200);
+  });
+
+  it("does not recreate an income transaction the user deleted", async () => {
+    const div = await createWithBank({ recordIncome: true });
+    fake.tables.transaction!.length = 0;
+
+    await dividendsService.update(div.id, { amount: 1500 }, USER_ID);
+
+    expect(fake.tables.transaction).toHaveLength(0);
+    expect(dividendRow(div.id).transactionId).toBeNull();
   });
 
   it("refuses to change the amount of a reinvested dividend", async () => {
-    txMock.dividend.findFirst.mockResolvedValue(
-      dividendRow({ reinvestedAt: new Date("2026-08-14") })
-    );
+    const div = await createWithBank();
+    await dividendsService.reinvest(div.id, { amount: 1200, price: 600 }, USER_ID);
 
-    await expect(
-      dividendsService.update("div-1", { amount: 2000 }, USER_ID)
-    ).rejects.toBeInstanceOf(ConflictError);
+    await expect(dividendsService.update(div.id, { amount: 2000 }, USER_ID)).rejects.toBeInstanceOf(
+      ConflictError
+    );
   });
 
-  // FIX FOR FINDING 4 (final review) — the guard used to only trip on
-  // `data.amount !== undefined`, so a note-only PATCH on an already-reinvested
-  // dividend slipped past it into the full unwind()+replay, silently deleting
-  // both reinvest history rows and nulling every reinvest* field even though
-  // the edit touched neither the amount nor the account. Assert the rejection
-  // AND that no history/transaction writes happened.
+  // A note-only PATCH on a reinvested dividend once slipped past the guard into
+  // the full unwind + replay, silently deleting both reinvest legs.
   it("refuses a note-only edit of a reinvested dividend, and writes nothing", async () => {
-    txMock.dividend.findFirst.mockResolvedValue(
-      dividendRow({ reinvestedAt: new Date("2026-08-14") })
-    );
+    const div = await createWithBank({ recordIncome: true });
+    await dividendsService.reinvest(div.id, { amount: 1200, price: 600 }, USER_ID);
+    const snapshot = JSON.stringify({
+      history: fake.tables.entryHistory,
+      tx: fake.tables.transaction,
+      div: fake.tables.dividend,
+    });
 
     await expect(
-      dividendsService.update("div-1", { note: "changed note" }, USER_ID)
+      dividendsService.update(div.id, { note: "changed note" }, USER_ID)
     ).rejects.toBeInstanceOf(ConflictError);
 
-    expect(txMock.entryHistory.create).not.toHaveBeenCalled();
-    expect(txMock.entryHistory.delete).not.toHaveBeenCalled();
-    expect(txMock.transaction.create).not.toHaveBeenCalled();
-    expect(txMock.transaction.deleteMany).not.toHaveBeenCalled();
-    expect(txMock.dividend.update).not.toHaveBeenCalled();
+    expect(
+      JSON.stringify({
+        history: fake.tables.entryHistory,
+        tx: fake.tables.transaction,
+        div: fake.tables.dividend,
+      })
+    ).toBe(snapshot);
   });
 
   it("clears the bank posting when bankEntryId is set to null", async () => {
-    txMock.dividend.findFirst.mockResolvedValue(
-      dividendRow({ bankEntryId: BANK.id, bankHistoryId: "hist-1" })
-    );
+    const div = await createWithBank();
 
-    await dividendsService.update("div-1", { bankEntryId: null }, USER_ID);
+    await dividendsService.update(div.id, { bankEntryId: null }, USER_ID);
 
-    expect(txMock.entryHistory.delete).toHaveBeenCalledWith({ where: { id: "hist-1" } });
-    expect(txMock.entryHistory.create).not.toHaveBeenCalled();
-    expect(txMock.dividend.update).toHaveBeenCalledWith(
-      expect.objectContaining({
-        data: expect.objectContaining({ bankEntryId: null, bankHistoryId: null }),
-      })
-    );
+    expect(fake.value(BANK)).toBe(50000);
+    expect(dividendRow(div.id)).toMatchObject({ bankEntryId: null, bankHistoryId: null });
   });
 
   it("throws NotFoundError for another user's dividend", async () => {
-    txMock.dividend.findFirst.mockResolvedValue(null);
-    await expect(dividendsService.update("div-1", { amount: 1 }, USER_ID)).rejects.toBeInstanceOf(
-      NotFoundError
-    );
+    const div = await createWithBank();
+    await expect(
+      dividendsService.update(div.id, { amount: 1 }, "user_other")
+    ).rejects.toBeInstanceOf(NotFoundError);
   });
 });
 
 describe("DividendsService.summary", () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
+  function seedDividend(entryId: string, amount: number, payDate: Date) {
+    fake.tables.dividend!.push({
+      id: `div-${fake.tables.dividend!.length}`,
+      userId: USER_ID,
+      entryId,
+      amount: new Prisma.Decimal(amount),
+      payDate,
+    });
+  }
 
   it("totals all-time and this-year dividends per entry with yield on cost", async () => {
     const thisYear = new Date().getFullYear();
-    vi.mocked(prisma.dividend.findMany).mockResolvedValue([
-      { entryId: STOCK.id, amount: 1000, payDate: new Date(`${thisYear}-03-01`) },
-      { entryId: STOCK.id, amount: 500, payDate: new Date(`${thisYear - 2}-03-01`) },
-    ] as never);
-    vi.mocked(prisma.entry.findMany).mockResolvedValue([
-      {
-        id: STOCK.id,
-        name: "台積電",
-        stockCode: "2330",
-        subCategory: "台股",
-        history: [{ delta: 100000 }],
-      },
-    ] as never);
+    seedDividend(STOCK, 1000, new Date(`${thisYear}-03-01`));
+    seedDividend(STOCK, 500, new Date(`${thisYear - 2}-03-01`));
 
     const result = await dividendsService.summary(USER_ID);
 
@@ -619,7 +402,7 @@ describe("DividendsService.summary", () => {
     expect(result.totalThisYear).toBe(1000);
     expect(result.byEntry).toHaveLength(1);
     expect(result.byEntry[0]).toMatchObject({
-      entryId: STOCK.id,
+      entryId: STOCK,
       name: "台積電",
       totalAllTime: 1500,
       totalThisYear: 1000,
@@ -629,74 +412,50 @@ describe("DividendsService.summary", () => {
   });
 
   it("returns null yield when cost basis is zero", async () => {
-    vi.mocked(prisma.dividend.findMany).mockResolvedValue([
-      { entryId: STOCK.id, amount: 100, payDate: new Date() },
-    ] as never);
-    vi.mocked(prisma.entry.findMany).mockResolvedValue([
-      {
-        id: STOCK.id,
-        name: "台積電",
-        stockCode: "2330",
-        subCategory: "台股",
-        history: [{ delta: 0 }],
-      },
-    ] as never);
-
+    const zero = seed({
+      name: "零",
+      topCategory: "投資",
+      subCategory: "台股",
+      stockCode: "1",
+      value: 0,
+    });
+    seedDividend(zero, 100, new Date());
     const result = await dividendsService.summary(USER_ID);
-
-    expect(result.byEntry[0]!.yieldOnCost).toBeNull();
+    expect(result.byEntry.find((e) => e.entryId === zero)!.yieldOnCost).toBeNull();
   });
 
   it("returns zeroes when the user has no dividends", async () => {
-    vi.mocked(prisma.dividend.findMany).mockResolvedValue([] as never);
-    vi.mocked(prisma.entry.findMany).mockResolvedValue([] as never);
-
-    const result = await dividendsService.summary(USER_ID);
-
-    expect(result).toEqual({ totalAllTime: 0, totalThisYear: 0, byEntry: [] });
+    expect(await dividendsService.summary(USER_ID)).toEqual({
+      totalAllTime: 0,
+      totalThisYear: 0,
+      byEntry: [],
+    });
   });
 
   it("omits an entry that has no dividend rows, and queries entries by the dividend-derived id set", async () => {
-    vi.mocked(prisma.dividend.findMany).mockResolvedValue([
-      { entryId: STOCK.id, amount: 100, payDate: new Date() },
-    ] as never);
-    vi.mocked(prisma.entry.findMany).mockResolvedValue([
-      {
-        id: STOCK.id,
-        name: "台積電",
-        stockCode: "2330",
-        subCategory: "台股",
-        history: [{ delta: 10000 }],
-      },
-    ] as never);
+    seedDividend(STOCK, 100, new Date());
+    const findMany = vi.spyOn(fake.client.entry, "findMany");
 
     const result = await dividendsService.summary(USER_ID);
 
-    expect(result.byEntry).toHaveLength(1);
-    expect(result.byEntry[0]!.entryId).toBe(STOCK.id);
-    expect(prisma.entry.findMany).toHaveBeenCalledWith(
+    expect(result.byEntry.map((e) => e.entryId)).toEqual([STOCK]);
+    expect(findMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: expect.objectContaining({ userId: USER_ID, id: { in: [STOCK.id] } }),
+        where: expect.objectContaining({ userId: USER_ID, id: { in: [STOCK] } }),
       })
     );
   });
 
   it("returns null yield when cost basis is negative", async () => {
-    vi.mocked(prisma.dividend.findMany).mockResolvedValue([
-      { entryId: STOCK.id, amount: 100, payDate: new Date() },
-    ] as never);
-    vi.mocked(prisma.entry.findMany).mockResolvedValue([
-      {
-        id: STOCK.id,
-        name: "台積電",
-        stockCode: "2330",
-        subCategory: "台股",
-        history: [{ delta: -500 }],
-      },
-    ] as never);
-
+    const negative = seed({
+      name: "負",
+      topCategory: "投資",
+      subCategory: "台股",
+      stockCode: "2",
+      value: -500,
+    });
+    seedDividend(negative, 100, new Date());
     const result = await dividendsService.summary(USER_ID);
-
-    expect(result.byEntry[0]!.yieldOnCost).toBeNull();
+    expect(result.byEntry.find((e) => e.entryId === negative)!.yieldOnCost).toBeNull();
   });
 });

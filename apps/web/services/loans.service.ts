@@ -3,6 +3,7 @@ import { d } from "@/lib/serialize";
 import type { CreateLoan, UpdateLoan, UpdateLoanRate } from "@repo/shared";
 import { calculateLoanStatus } from "@repo/shared";
 import { assertCanCreateEntry } from "@/services/entries.service";
+import { lockEntries, postHistory } from "@/services/history-ledger";
 
 function serializeLoan<
   T extends {
@@ -107,14 +108,35 @@ export class LoansService {
   async update(id: string, data: UpdateLoan, userId: string) {
     const existing = await prisma.loan.findFirst({
       where: { id, entry: { userId } },
+      select: { entryId: true },
     });
     if (!existing) return null;
 
     return prisma.$transaction(async (tx) => {
-      const loan = await tx.loan.update({
+      await lockEntries(tx, userId, [existing.entryId]);
+      const before = await tx.loan.findFirst({
+        where: { id, entry: { userId } },
+        include: { entry: true },
+      });
+      if (!before) return null;
+
+      // `balance` is explicit. A legacy `totalAmount` equal to the stored amount
+      // is the old form echoing its pre-fill back untouched — applying it would
+      // reset the balance to the original principal and erase every repayment
+      // recorded since.
+      const legacyEdit =
+        data.totalAmount !== undefined && data.totalAmount !== d(before.totalAmount)
+          ? data.totalAmount
+          : undefined;
+      const newBalance = data.balance ?? legacyEdit;
+
+      await tx.loan.update({
         where: { id },
         data: {
           ...(data.loanName !== undefined && { loanName: data.loanName }),
+          // Keep the stored amount equal to what an old form last submitted, so
+          // its next untouched echo is recognised as one.
+          ...(legacyEdit !== undefined && { totalAmount: legacyEdit }),
           ...(data.annualInterestRate !== undefined && {
             annualInterestRate: data.annualInterestRate,
           }),
@@ -125,33 +147,24 @@ export class LoansService {
           }),
           ...(data.repaymentType !== undefined && { repaymentType: data.repaymentType }),
         },
-        include: { entry: true },
       });
 
-      const entryUpdates: { name?: string; value?: number; includeInChart?: boolean } = {};
+      const entryUpdates: { name?: string; includeInChart?: boolean } = {};
       if (data.loanName !== undefined) entryUpdates.name = data.loanName;
-      if (data.totalAmount !== undefined) entryUpdates.value = data.totalAmount;
       if (data.includeInChart !== undefined) entryUpdates.includeInChart = data.includeInChart;
-
       if (Object.keys(entryUpdates).length > 0) {
-        await tx.entry.update({
-          where: { id: loan.entryId },
-          data: entryUpdates,
+        await tx.entry.update({ where: { id: before.entryId }, data: entryUpdates });
+      }
+
+      if (newBalance !== undefined && newBalance !== d(before.entry.value)) {
+        await postHistory(tx, before.entryId, {
+          delta: newBalance - d(before.entry.value),
+          note: "手動調整餘額",
         });
       }
 
-      if (data.totalAmount !== undefined && data.totalAmount !== d(loan.entry.value)) {
-        await tx.entryHistory.create({
-          data: {
-            entryId: loan.entryId,
-            delta: data.totalAmount - d(loan.entry.value),
-            balance: data.totalAmount,
-            note: "手動調整餘額",
-          },
-        });
-      }
-
-      const { entry, ...loanRest } = loan;
+      const after = await tx.loan.findUniqueOrThrow({ where: { id }, include: { entry: true } });
+      const { entry, ...loanRest } = after;
       return { ...serializeLoan(loanRest), entry: serializeEntry(entry) };
     });
   }
@@ -198,20 +211,20 @@ export class LoansService {
             new Date()
           ).nextRemainingPrincipal;
 
-    const delta = newBalance - loan.entry.value;
-
     await prisma.$transaction(async (tx) => {
-      await tx.entry.update({
+      // The route verified ownership; the entry's own userId scopes the lock.
+      const { userId } = await tx.entry.findUniqueOrThrow({
         where: { id: loan.entryId },
-        data: { value: newBalance },
+        select: { userId: true },
       });
-      await tx.entryHistory.create({
-        data: {
-          entryId: loan.entryId,
-          delta,
-          balance: newBalance,
-          note: "繳款同步",
-        },
+      await lockEntries(tx, userId, [loan.entryId]);
+      const { value } = await tx.entry.findUniqueOrThrow({
+        where: { id: loan.entryId },
+        select: { value: true },
+      });
+      await postHistory(tx, loan.entryId, {
+        delta: newBalance - d(value),
+        note: "繳款同步",
       });
       if (overrideTermMonths !== undefined) {
         await tx.loan.update({

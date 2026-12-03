@@ -22,15 +22,13 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
     let { history } = found;
 
     if (history.length === 0 && existing.value !== 0) {
-      // This branch only runs when there are no rows, so the row we just created
-      // is the entire history — no need to re-read it.
-      const created = await entriesService.createHistory(id, {
-        delta: existing.value,
-        balance: existing.value,
-        note: "初始建立",
-        createdAt: existing.createdAt,
-      });
-      history = [created];
+      // Legacy entry from before history existed. The service re-checks under
+      // a lock, so a concurrent request may have created the row first — then
+      // re-read rather than show an empty list.
+      const created = await entriesService.ensureInitialHistory(id, userId);
+      history = created
+        ? [created]
+        : ((await entriesService.findByIdWithHistory(id, userId))?.history ?? []);
     }
 
     return ok(history);

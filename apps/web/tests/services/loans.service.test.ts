@@ -147,42 +147,7 @@ describe("LoansService.create", () => {
   });
 });
 
-describe("LoansService.update", () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    vi.mocked(prisma.loan.findFirst).mockResolvedValue(MOCK_LOAN as never);
-    txMock.loan.update.mockResolvedValue({
-      ...MOCK_LOAN,
-      entry: {
-        id: "entry-1",
-        name: "花蓮房貸",
-        topCategory: "負債",
-        subCategory: "貸款",
-        stockCode: null,
-        value: { toNumber: () => 6000000 },
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      },
-    });
-  });
-
-  it("persists includeInChart on the entry when provided", async () => {
-    await loansService.update("loan-1", { includeInChart: false }, "user-1");
-
-    expect(txMock.entry.update).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: { id: "entry-1" },
-        data: expect.objectContaining({ includeInChart: false }),
-      })
-    );
-  });
-
-  it("does not touch entry.update when includeInChart is omitted and nothing else changed", async () => {
-    await loansService.update("loan-1", { annualInterestRate: 2.5 }, "user-1");
-
-    expect(txMock.entry.update).not.toHaveBeenCalled();
-  });
-});
+// LoansService.update is covered behaviourally in history-ledger.test.ts.
 
 describe("LoansService.updateRate", () => {
   beforeEach(() => {

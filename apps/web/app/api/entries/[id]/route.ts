@@ -20,6 +20,8 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
     }
     const data = UpdateEntrySchema.parse(await req.json());
     const entry = await entriesService.update(id, data, userId);
+    // Deleted between the ownership check and the locked re-read.
+    if (!entry) return err("NOT_FOUND", "Entry not found", 404);
     return ok(entry);
   } catch (e) {
     return handleError(e);

@@ -1,4 +1,4 @@
-import type { Prisma } from "@prisma/client";
+import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { d, dn } from "@/lib/serialize";
 import type {
@@ -10,6 +10,14 @@ import type {
   TransferEntry,
 } from "@repo/shared";
 import { entitlementsService } from "@/services/entitlements.service";
+import {
+  HISTORY_ORDER_ASC,
+  HISTORY_ORDER_DESC,
+  lockEntries,
+  postHistory,
+  removeHistory,
+  reviseHistory,
+} from "@/services/history-ledger";
 import { FREE_ENTRY_LIMIT, LIABILITY_TOP_CATEGORIES, TRANSFER_TOP_CATEGORIES } from "@repo/shared";
 
 const LIABILITY_SET = new Set(LIABILITY_TOP_CATEGORIES);
@@ -161,23 +169,11 @@ export class InsufficientBalanceError extends Error {
   }
 }
 
-type Tx = Prisma.TransactionClient;
-
-// Writes one EntryHistory row and moves Entry.value to the given balance —
-// the "log a delta, then move the balance" pair transfer() needs on both the
-// from and to side. Same shape as dividends.service.ts's postHistory.
-async function postTransferEntryHistory(
-  tx: Tx,
-  entryId: string,
-  delta: number,
-  balance: number,
-  note: string,
-  createdAt: Date | undefined
-) {
-  await tx.entryHistory.create({
-    data: { entryId, delta, balance, note, ...(createdAt ? { createdAt } : {}) },
-  });
-  return tx.entry.update({ where: { id: entryId }, data: { value: balance } });
+// Liabilities store the amount owed as a positive value, so money arriving
+// (a repayment) lowers them and money leaving (a cash advance) raises them —
+// the opposite of an asset.
+function inflowSign(topCategory: string): 1 | -1 {
+  return LIABILITY_SET.has(topCategory) ? -1 : 1;
 }
 
 export class EntriesService {
@@ -222,7 +218,7 @@ export class EntriesService {
   async findByIdWithHistory(id: string, userId: string) {
     const entry = await prisma.entry.findFirst({
       where: { id, userId },
-      include: { history: { orderBy: { createdAt: "desc" } } },
+      include: { history: { orderBy: HISTORY_ORDER_DESC } },
     });
     if (!entry) return null;
     const { history, ...rest } = entry;
@@ -268,31 +264,36 @@ export class EntriesService {
   }
 
   async update(id: string, data: UpdateEntry, userId: string) {
-    const existing = await prisma.entry.findFirst({ where: { id, userId } });
-    if (!existing) return null;
     // `createdAt` is not an entry-column edit here — it dates the appended
-    // history line (e.g. back-dating an added record), so pull it out of the
-    // entry update payload.
-    const { units, pricePerShare, createdAt, ...updateData } = data;
+    // history line (e.g. back-dating an added record). `value` is the new
+    // balance, which the ledger reaches by appending that line.
+    const { units, pricePerShare, createdAt, value, ...updateData } = data;
     const cleaned = Object.fromEntries(
       Object.entries(updateData).filter(([, v]) => v !== undefined)
     ) as Parameters<typeof prisma.entry.update>[0]["data"];
-    const entry = await prisma.entry.update({ where: { id }, data: cleaned });
-    if (data.value !== undefined && existing) {
-      const delta = d(entry.value) - d(existing.value);
-      await prisma.entryHistory.create({
-        data: {
-          entryId: id,
-          delta,
-          balance: d(entry.value),
+
+    return prisma.$transaction(async (tx) => {
+      // Lock first, then read: the delta must be measured against the balance
+      // this write actually replaces, not one a concurrent write already moved.
+      await lockEntries(tx, userId, [id]);
+      const existing = await tx.entry.findFirst({ where: { id, userId } });
+      if (!existing) return null;
+
+      if (Object.keys(cleaned).length > 0) {
+        await tx.entry.update({ where: { id }, data: cleaned });
+      }
+      if (value !== undefined) {
+        await postHistory(tx, id, {
+          delta: new Prisma.Decimal(value).minus(existing.value),
           units: units ?? null,
           pricePerShare: pricePerShare ?? null,
           note: data.note ?? null,
           ...(createdAt ? { createdAt: new Date(createdAt) } : {}),
-        },
-      });
-    }
-    return { ...entry, value: d(entry.value) };
+        });
+      }
+      const entry = await tx.entry.findUniqueOrThrow({ where: { id } });
+      return { ...entry, value: d(entry.value) };
+    });
   }
 
   async delete(id: string, userId: string) {
@@ -306,49 +307,26 @@ export class EntriesService {
   // Same shape as insurance.service.ts / loans.service.ts — null means "not
   // yours or not there", which the route turns into a 404.
   async updateHistory(historyId: string, data: UpdateEntryHistory, userId: string) {
-    const existing = await prisma.entryHistory.findFirst({
+    const owned = await prisma.entryHistory.findFirst({
       where: { id: historyId, entry: { userId } },
+      select: { entryId: true },
     });
-    if (!existing) return null;
+    if (!owned) return null;
 
-    const existingDelta = d(existing.delta);
-    const existingBalance = d(existing.balance);
-    const newDelta = data.delta ?? existingDelta;
-    const deltaDiff = newDelta - existingDelta;
-
-    await prisma.entryHistory.update({
-      where: { id: historyId },
-      data: {
-        note: data.note !== undefined ? data.note : existing.note,
-        createdAt: data.createdAt !== undefined ? new Date(data.createdAt) : existing.createdAt,
-        units: data.units !== undefined ? data.units : dn(existing.units),
-        pricePerShare:
-          data.pricePerShare !== undefined ? data.pricePerShare : dn(existing.pricePerShare),
-        delta: newDelta,
-        balance: existingBalance + deltaDiff,
-      },
+    return prisma.$transaction(async (tx) => {
+      await lockEntries(tx, userId, [owned.entryId]);
+      const revised = await reviseHistory(tx, historyId, {
+        ...(data.delta !== undefined ? { delta: data.delta } : {}),
+        ...(data.units !== undefined ? { units: data.units } : {}),
+        ...(data.pricePerShare !== undefined ? { pricePerShare: data.pricePerShare } : {}),
+        ...(data.note !== undefined ? { note: data.note } : {}),
+        ...(data.createdAt !== undefined ? { createdAt: new Date(data.createdAt) } : {}),
+      });
+      // Deleted between the ownership check and the lock.
+      if (!revised) return null;
+      const updated = await tx.entryHistory.findUniqueOrThrow({ where: { id: historyId } });
+      return serializeHistory(updated);
     });
-
-    if (deltaDiff !== 0) {
-      await prisma.entryHistory.updateMany({
-        where: { entryId: existing.entryId, createdAt: { gt: existing.createdAt } },
-        data: { balance: { increment: deltaDiff } },
-      });
-
-      const last = await prisma.entryHistory.findFirst({
-        where: { entryId: existing.entryId },
-        orderBy: { createdAt: "desc" },
-      });
-      if (last) {
-        await prisma.entry.update({
-          where: { id: existing.entryId },
-          data: { value: d(last.balance) },
-        });
-      }
-    }
-
-    const updated = await prisma.entryHistory.findUniqueOrThrow({ where: { id: historyId } });
-    return serializeHistory(updated);
   }
 
   // Scoped through the parent Entry for the same reason as updateHistory above.
@@ -356,59 +334,51 @@ export class EntriesService {
   // route's ownership check is a concurrent delete, and "already gone" is the
   // outcome the caller wanted.
   async deleteHistory(historyId: string, userId: string) {
-    const existing = await prisma.entryHistory.findFirst({
+    const owned = await prisma.entryHistory.findFirst({
       where: { id: historyId, entry: { userId } },
+      select: { entryId: true },
     });
-    if (!existing) return;
-    const existingDelta = d(existing.delta);
+    if (!owned) return;
 
-    await prisma.entryHistory.delete({ where: { id: historyId } });
-
-    await prisma.entryHistory.updateMany({
-      where: { entryId: existing.entryId, createdAt: { gt: existing.createdAt } },
-      data: { balance: { increment: -existingDelta } },
-    });
-
-    const last = await prisma.entryHistory.findFirst({
-      where: { entryId: existing.entryId },
-      orderBy: { createdAt: "desc" },
-    });
-    await prisma.entry.update({
-      where: { id: existing.entryId },
-      data: { value: last ? d(last.balance) : 0 },
+    await prisma.$transaction(async (tx) => {
+      await lockEntries(tx, userId, [owned.entryId]);
+      await removeHistory(tx, historyId);
     });
   }
 
-  async createHistory(
-    entryId: string,
-    data: {
-      delta: number;
-      balance: number;
-      units?: number | null;
-      pricePerShare?: number | null;
-      note?: string;
-      createdAt?: Date;
-    }
-  ) {
-    const payload: Parameters<typeof prisma.entryHistory.create>[0]["data"] = {
-      entryId,
-      delta: data.delta,
-      balance: data.balance,
-      units: data.units ?? null,
-      pricePerShare: data.pricePerShare ?? null,
-      note: data.note ?? null,
-    };
-    if (data.createdAt) payload.createdAt = data.createdAt;
-    const row = await prisma.entryHistory.create({ data: payload });
-    return serializeHistory(row);
+  // Entries created before EntryHistory existed have a value but no rows. Give
+  // them the single "初始建立" row their history screen needs. Re-checked under
+  // the entry lock, so two screens opening at once can't both insert it.
+  async ensureInitialHistory(entryId: string, userId: string) {
+    return prisma.$transaction(async (tx) => {
+      await lockEntries(tx, userId, [entryId]);
+      const entry = await tx.entry.findFirst({ where: { id: entryId, userId } });
+      if (!entry || d(entry.value) === 0) return null;
+      if ((await tx.entryHistory.count({ where: { entryId } })) > 0) return null;
+      const row = await tx.entryHistory.create({
+        data: {
+          entryId,
+          delta: entry.value,
+          balance: entry.value,
+          note: "初始建立",
+          createdAt: entry.createdAt,
+        },
+      });
+      return serializeHistory(row);
+    });
   }
 
-  // Moves a balance between two entries (流動資金/負債/應收款 only), writing one
+  // Moves money between two entries (流動資金/負債/應收款 only), writing one
   // EntryHistory row on each side inside a single transaction so the two
-  // balances never observably diverge. `fee`, when set, is deducted from the
-  // source on top of `amount` — the target always receives `amount` exactly.
+  // balances never observably diverge. `fee`, when set, leaves the source on
+  // top of `amount` — the target always receives `amount` exactly.
+  //
+  // Direction follows the money, so liabilities move the opposite way to
+  // assets: bank → credit card is a repayment (both go down), credit card →
+  // wallet is a cash advance (both go up, the debt by amount + fee).
   async transfer(data: TransferEntry, userId: string) {
     return prisma.$transaction(async (tx) => {
+      await lockEntries(tx, userId, [data.fromEntryId, data.toEntryId]);
       const [from, to] = await Promise.all([
         tx.entry.findFirst({ where: { id: data.fromEntryId, userId } }),
         tx.entry.findFirst({ where: { id: data.toEntryId, userId } }),
@@ -420,24 +390,30 @@ export class EntriesService {
       }
 
       const fee = data.fee ?? 0;
-      const fromDebit = data.amount + fee;
-      const fromBalance = d(from.value) - fromDebit;
-      if (fromBalance < 0) throw new InsufficientBalanceError();
-      const toBalance = d(to.value) + data.amount;
+      const fromDelta = new Prisma.Decimal(data.amount + fee).times(-inflowSign(from.topCategory));
+      const toDelta = new Prisma.Decimal(data.amount).times(inflowSign(to.topCategory));
+      // Only an asset can run short; a liability source just grows the debt.
+      if (new Prisma.Decimal(from.value).plus(fromDelta).isNegative()) {
+        throw new InsufficientBalanceError();
+      }
+      if (new Prisma.Decimal(to.value).plus(toDelta).isNegative()) {
+        throw new InvalidTransferError(`還款金額超過「${to.name}」的剩餘負債`);
+      }
 
       const timestamp = data.createdAt ? new Date(data.createdAt) : undefined;
       const fromNote = data.note ?? `轉帳至「${to.name}」${fee > 0 ? `（含手續費 $${fee}）` : ""}`;
       const toNote = data.note ?? `轉帳自「${from.name}」`;
 
-      // Disjoint rows (different entryId) — safe to write both sides at once
-      // rather than four sequential round trips inside the transaction.
-      const [, updatedTo] = await Promise.all([
-        postTransferEntryHistory(tx, from.id, -fromDebit, fromBalance, fromNote, timestamp),
-        postTransferEntryHistory(tx, to.id, data.amount, toBalance, toNote, timestamp),
-      ]);
+      // Sequential: both sides run on the transaction's one connection anyway.
+      await postHistory(tx, from.id, { delta: fromDelta, note: fromNote, createdAt: timestamp });
+      await postHistory(tx, to.id, { delta: toDelta, note: toNote, createdAt: timestamp });
 
+      const [updatedFrom, updatedTo] = await Promise.all([
+        tx.entry.findUniqueOrThrow({ where: { id: from.id } }),
+        tx.entry.findUniqueOrThrow({ where: { id: to.id } }),
+      ]);
       return {
-        from: { ...from, value: fromBalance },
+        from: { ...updatedFrom, value: d(updatedFrom.value) },
         to: { ...updatedTo, value: d(updatedTo.value) },
       };
     });
@@ -461,6 +437,10 @@ export class EntriesService {
         totalLiabilities += value;
         continue;
       }
+      // An emptied account has no share of the whole, and a negative one would
+      // push the others past 100% — and with no positive asset at all every
+      // percentage would be 0/0 = NaN (null in the JSON).
+      if (value <= 0) continue;
       totalAssets += value;
       byTopCategory.set(e.topCategory, (byTopCategory.get(e.topCategory) ?? 0) + value);
       assetValues.push({ id: e.id, name: e.name, value });
@@ -496,7 +476,7 @@ export class EntriesService {
     const rows = await prisma.entryHistory.findMany({
       where: { entryId: { in: entries.map((e) => e.id) } },
       select: { entryId: true, balance: true, createdAt: true },
-      orderBy: { createdAt: "asc" },
+      orderBy: HISTORY_ORDER_ASC,
     });
     if (rows.length === 0) return { range, points: [] };
 
