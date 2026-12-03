@@ -4,9 +4,53 @@
 > 不需要透過 Claude 對話才能存取。過時的段落請直接刪掉或改掉，不用保留歷史 ——
 > 歷史交給 git log 和 CHANGELOG.md。
 
-最後整理：2026-10-05
+最後整理：2026-12-03
 
 ## 下一步
+
+- **全專案稽核（進行中，2026-12-03）** —— 分支 `fix/full-project-audit`，只在本機、
+  還沒 push。注意它是從 `develop` 開的（不是 main），所以只能合回 develop。修了什麼看
+  `git log develop..fix/full-project-audit`。上線順序**不能反**：
+  1. **先部署後端／網頁**（`/create-pr` → develop → release PR → main）。新版 App 的
+     「新增紀錄」改送 `delta`、貸款編輯改送 `balance`，舊後端不認識這兩個欄位會**默默
+     忽略**（回 200 但餘額沒動）。
+  2. 網頁上線後：Search Console 對 `/`、`/about`、`/privacy`、`/support`、`/terms`
+     要求建立索引，跑 `pnpm --filter @repo/web indexnow`；開 `/sw.js` 確認預快取只剩
+     3 個 public 檔；手機上點 `arasasset.com/terms` 應開 Safari 而不是 App（Apple 的
+     AASA CDN 有快取，可能要等一天）。
+  3. **再發 App OTA**（全部是 JS，`/mobile-release`）：先確認 fingerprint 沒變，更新
+     `app.json` 的 `expo.extra.whatsNew`。1.5 以前的 binary 收不到 OTA，它們送的
+     `value` 後端仍然接受。
+  4. 舊資料：修好的三個帳務 bug（負債轉帳方向反了、編輯貸款把餘額洗回原始本金、同日／
+     補登紀錄的累計餘額錯亂）只會阻止新的錯誤，正式資料庫裡已經算錯的不會自己變對。
+     要的話先寫一支只讀的檢查腳本列出受影響的項目，由你對正式庫執行。
+
+  稽核發現但這個分支沒處理的（依優先序；細節在對話紀錄的稽核報告）：
+  - **隱私權政策**（法律文字，要你審）：§4 少列 GA4、PostHog、Sentry、RevenueCat／
+    Apple IAP、Vercel（東京）；§6 說刪帳號要寄信，但 App 和網頁都能直接刪；缺個資法第 8
+    條的蒐集者名稱、跨境傳輸，與第 3 條的兩項權利。GA 設定要加
+    `allow_ad_personalization_signals: false`，「不用於廣告」才成立。
+  - **資安**：沒有 rate limiting（Upstash 或 Vercel Firewall）；刪帳號不刪
+    `Subscription` 列與 RevenueCat customer；Sandbox 通知可覆寫正式訂閱；
+    `UserIdMigration` 若遷移已完成可整張 drop；CSP 的 `connect-src` 允許任意 `ws:`／`wss:`；
+    `eas.json` 有個人 Apple ID email（repo 是公開的）；CI 的 Security Scan 仍是
+    `continue-on-error`（目前 1 critical + 6 high，都在開發工具或 App 端 Clerk 的
+    web3 依賴，不在網頁伺服器的請求路徑上）。
+  - **`ara-s-web.vercel.app` 是整站重複內容**，但它同時是 App 的 API 網域
+    （`EXPO_PUBLIC_API_URL`）。**不能整站轉址到 arasasset.com**：跨網域轉址會丟掉
+    `Authorization` header，已安裝的 App 全部會失效。要處理只能對非 `/api` 路徑轉址，或
+    加 `X-Robots-Tag: noindex`。
+  - **需要原生 build**（下次送審一起）：`userInterfaceStyle: "light"`（深色模式下的系統
+    元件）、iPad 方向鎖定。
+  - **其他 bug**：今天的紀錄存成 UTC 00:00，台灣 00:00–08:00 新增的會被當成未來（暫時不進
+    淨值圖）；PUT／轉帳回應沒有 `units`；回復購買無法還原伺服器端權限；改了項目分類後股利
+    變成無法編輯（409）。
+  - **無障礙／RWD**：iOS 上 30／43 個輸入框字級 < 16px，點了會放大；網頁表單缺標籤、全螢幕
+    頁沒有焦點管理；App 的 Reduce Motion、大字體、剩下的純圖示按鈕標籤、只靠顏色表示選取。
+  - **效能**：行情一檔一檔抓（網頁＋App）；Clerk 在公開頁也載入；landing 首屏以下仍是
+    `opacity:0`；App 長列表一次全畫。
+  - **清理**：沒有 client 在用的 `/api/loans/[id]/sync|rate`（利率變更會從第一期重算）；
+    `Transaction(userId, date)` 等索引；`softwareVersion` 要跟 `app.json` 一起升版（測試會擋）。
 
 - **Storybook（進行中，2026-11-19）** —— 分支 `feature/storybook`，從 parity commit
   `61ba9b0` 開出（parity 已在 develop、還沒上 main，從 main 開會看不到那些元件）。
