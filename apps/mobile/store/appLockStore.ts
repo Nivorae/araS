@@ -4,6 +4,12 @@ export type AppLockStatus = "checking" | "locked" | "unlocked";
 
 interface AppLockState {
   status: AppLockStatus;
+  /**
+   * 隱私遮罩：開了解鎖時，App 一離開前景（App Switcher、控制中心、來電）就整片
+   * 蓋住，回到前景再拿掉。跟 `status` 分開記 —— 已鎖定的 App 被蓋又掀開時，
+   * 不能因此變成解鎖。
+   */
+  covered: boolean;
   /** 鎖定畫面上顯示的解鎖方式名稱（Face ID、Touch ID…）。 */
   label: string;
   unlock: () => void;
@@ -15,6 +21,7 @@ interface AppLockState {
 // 預設 unlocked：沒登入時 AppLockGate 不存在，Modal 裡也就不該出現鎖定畫面。
 export const useAppLockStore = create<AppLockState>()((set) => ({
   status: "unlocked",
+  covered: false,
   label: "生物辨識",
   unlock: () => {},
   set: (patch) => set(patch),

@@ -3,6 +3,7 @@ import { Alert } from "react-native";
 import {
   authenticate,
   getLockAvailability,
+  hasDeviceAuthentication,
   isAppLockEnabled,
   setAppLockEnabled,
 } from "@/lib/appLock";
@@ -46,7 +47,10 @@ export function useAppLockSetting() {
         }
         setLabel(availability.label);
       }
-      if (!(await authenticate(next ? "確認啟用解鎖" : "確認關閉解鎖"))) return;
+      // 手機關掉密碼後驗證必定失敗，開關會永遠關不掉 —— 而那時鎖本來就不生效
+      // （見 AppLockGate），沒有東西需要保護，直接讓人關。
+      const mustVerify = next || (await hasDeviceAuthentication());
+      if (mustVerify && !(await authenticate(next ? "確認啟用解鎖" : "確認關閉解鎖"))) return;
       await setAppLockEnabled(next);
       setEnabled(next);
     } finally {

@@ -1,4 +1,4 @@
-import type { Prisma } from "@prisma/client";
+import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { d, dn } from "@/lib/serialize";
 import type {
@@ -10,6 +10,14 @@ import type {
   TransferEntry,
 } from "@repo/shared";
 import { entitlementsService } from "@/services/entitlements.service";
+import {
+  HISTORY_ORDER_ASC,
+  HISTORY_ORDER_DESC,
+  lockEntries,
+  postHistory,
+  removeHistory,
+  reviseHistory,
+} from "@/services/history-ledger";
 import { FREE_ENTRY_LIMIT, LIABILITY_TOP_CATEGORIES, TRANSFER_TOP_CATEGORIES } from "@repo/shared";
 
 const LIABILITY_SET = new Set(LIABILITY_TOP_CATEGORIES);
@@ -73,46 +81,78 @@ const MONTH_LABELS = [
 // Past this many months the "all" range switches to yearly buckets, so a long
 // history stays readable on a phone-width chart instead of turning into noise.
 const MAX_MONTHLY_BUCKETS = 24;
+const MONTHS_IN_RANGE = { "6m": 6, "1y": 12 } as const;
 
-// A bucket's exclusive upper bound, never past now: the newest bucket covers
-// only the elapsed part of the current period, so its point is dated today
-// rather than at a future period boundary.
-function bucketEnd(boundary: number, nowMs: number): Date {
-  return new Date(Math.min(boundary, nowMs));
+// Taiwan has no daylight saving time, so its offset never changes.
+const TAIPEI_OFFSET_MS = 8 * 60 * 60 * 1000;
+
+// Records are dated by calendar day: the app sends "YYYY-MM-DD", stored as that
+// day's UTC midnight. So the chart's "today" has to be Taiwan's today. Measured
+// against the UTC clock, a record dated today sat in the future from 00:00 to
+// 08:00 local time and was left out of the chart until then, and on the first
+// of a month it fell past the last bucket altogether.
+interface ChartClock {
+  nowMs: number;
+  // Taiwan's current year and month (0-11).
+  year: number;
+  month: number;
+  // Rows dated before this have happened: the day after Taiwan's today.
+  cutoffMs: number;
 }
 
-// All bucket maths is UTC so the boundaries don't shift with the server's
-// timezone. Date.UTC normalises out-of-range months, which is what lets the
-// offset below walk backwards across a year boundary.
-function monthlyBuckets(count: number, endYear: number, endMonth: number, nowMs: number) {
+function chartClock(nowMs: number): ChartClock {
+  const local = new Date(nowMs + TAIPEI_OFFSET_MS);
+  const year = local.getUTCFullYear();
+  const month = local.getUTCMonth();
+  return { nowMs, year, month, cutoffMs: Date.UTC(year, month, local.getUTCDate() + 1) };
+}
+
+interface Bucket {
+  period: string;
+  // Rows dated before this make up the bucket's balance.
+  end: Date;
+  // The point's date: the period's end, or now for the period still running.
+  date: Date;
+}
+
+function makeBucket(period: string, boundary: number, clock: ChartClock): Bucket {
+  return {
+    period,
+    end: new Date(Math.min(boundary, clock.cutoffMs)),
+    date: new Date(Math.min(boundary, clock.nowMs)),
+  };
+}
+
+// Bucket boundaries are UTC midnights, the same calendar-day convention the
+// rows are stored in. Date.UTC normalises out-of-range months, which is what
+// lets the offset below walk backwards across a year boundary.
+function monthlyBuckets(count: number, clock: ChartClock): Bucket[] {
   return Array.from({ length: count }, (_, i) => {
-    const offset = endMonth - (count - 1 - i);
-    return {
-      period: MONTH_LABELS[((offset % 12) + 12) % 12]!,
-      end: bucketEnd(Date.UTC(endYear, offset + 1, 1), nowMs),
-    };
+    const offset = clock.month - (count - 1 - i);
+    const period = MONTH_LABELS[((offset % 12) + 12) % 12]!;
+    return makeBucket(period, Date.UTC(clock.year, offset + 1, 1), clock);
   });
 }
 
-function buildBuckets(range: NetWorthRange, earliest: Date) {
-  const nowMs = Date.now();
-  const now = new Date(nowMs);
-  const year = now.getUTCFullYear();
-  const month = now.getUTCMonth();
+function buildBuckets(range: NetWorthRange, earliest: Date, clock: ChartClock): Bucket[] {
+  if (range !== "all") return monthlyBuckets(MONTHS_IN_RANGE[range], clock);
 
-  if (range !== "all") return monthlyBuckets(range === "1y" ? 12 : 6, year, month, nowMs);
-
-  const spanMonths = (year - earliest.getUTCFullYear()) * 12 + (month - earliest.getUTCMonth());
-  if (spanMonths <= MAX_MONTHLY_BUCKETS) {
-    return monthlyBuckets(spanMonths + 1, year, month, nowMs);
-  }
+  const spanMonths =
+    (clock.year - earliest.getUTCFullYear()) * 12 + (clock.month - earliest.getUTCMonth());
+  if (spanMonths <= MAX_MONTHLY_BUCKETS) return monthlyBuckets(spanMonths + 1, clock);
 
   const firstYear = earliest.getUTCFullYear();
-  return Array.from({ length: year - firstYear + 1 }, (_, i) => ({
-    period: `${firstYear + i}`,
-    end: bucketEnd(Date.UTC(firstYear + i + 1, 0, 1), nowMs),
-  }));
+  return Array.from({ length: clock.year - firstYear + 1 }, (_, i) =>
+    makeBucket(`${firstYear + i}`, Date.UTC(firstYear + i + 1, 0, 1), clock)
+  );
 }
+
+// Where a fixed range's first bucket begins.
+function rangeStart(range: keyof typeof MONTHS_IN_RANGE, clock: ChartClock): Date {
+  return new Date(Date.UTC(clock.year, clock.month - (MONTHS_IN_RANGE[range] - 1), 1));
+}
+
+type BalancePoint = { entryId: string; balance: Prisma.Decimal; createdAt: Date };
 
 // Thrown by assertCanCreateEntry() when a non-premium user is already at
 // FREE_ENTRY_LIMIT. The route layer maps this to a 403 ENTRY_LIMIT_REACHED envelope.
@@ -131,11 +171,17 @@ export class EntryLimitError extends Error {
 // The per-user advisory lock (released at commit) serialises concurrent
 // creates for one user — without it, parallel requests could all count
 // below the cap and all insert.
+//
+// `isPremium` is resolved by the caller before the transaction opens: looked
+// up in here, it ran on the global client while the transaction held its own
+// pooled connection, so each create needed two — and with connection_limit=1
+// (Supabase's serverless advice) it would wait on itself until timeout.
 export async function assertCanCreateEntry(
   tx: Prisma.TransactionClient,
-  userId: string
+  userId: string,
+  isPremium: boolean
 ): Promise<void> {
-  if (await entitlementsService.isPremium(userId)) return;
+  if (isPremium) return;
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${userId}))`;
   const count = await tx.entry.count({ where: { userId } });
   if (count >= FREE_ENTRY_LIMIT) throw new EntryLimitError();
@@ -161,44 +207,54 @@ export class InsufficientBalanceError extends Error {
   }
 }
 
-type Tx = Prisma.TransactionClient;
-
-// Writes one EntryHistory row and moves Entry.value to the given balance —
-// the "log a delta, then move the balance" pair transfer() needs on both the
-// from and to side. Same shape as dividends.service.ts's postHistory.
-async function postTransferEntryHistory(
-  tx: Tx,
-  entryId: string,
-  delta: number,
-  balance: number,
-  note: string,
-  createdAt: Date | undefined
-) {
-  await tx.entryHistory.create({
-    data: { entryId, delta, balance, note, ...(createdAt ? { createdAt } : {}) },
-  });
-  return tx.entry.update({ where: { id: entryId }, data: { value: balance } });
+// Liabilities store the amount owed as a positive value, so money arriving
+// (a repayment) lowers them and money leaving (a cash advance) raises them —
+// the opposite of an asset.
+function inflowSign(topCategory: string): 1 | -1 {
+  return LIABILITY_SET.has(topCategory) ? -1 : 1;
 }
 
 export class EntriesService {
   async list(userId: string) {
-    const entries = await prisma.entry.findMany({
-      where: { userId },
+    return this.listShape(prisma, { userId });
+  }
+
+  // The shape list() returns — loan, the insurance summary and summed units —
+  // for any set of the user's entries. Update and transfer answer with it too:
+  // the app stores what they return in place of the list row, and a bare entry
+  // made holdings lose their units and loans their details until the next full
+  // reload.
+  private async listShape(client: Prisma.TransactionClient, where: Prisma.EntryWhereInput) {
+    const entries = await client.entry.findMany({
+      where,
       orderBy: { createdAt: "desc" },
       include: {
         loan: true,
-        history: { select: { units: true } },
         insurance: { select: { id: true, insuranceType: true, insurer: true, insuredName: true } },
       },
     });
-    return entries.map(({ history, loan, insurance, ...e }) => ({
+    if (entries.length === 0) return [];
+
+    // Summed in the database: loading every history row of every entry just to
+    // add up units made each launch heavier the longer an account was used.
+    const sums = await client.entryHistory.groupBy({
+      by: ["entryId"],
+      where: { entryId: { in: entries.map((e) => e.id) } },
+      _sum: { units: true },
+      _count: { units: true },
+    });
+    const unitsByEntry = new Map(
+      sums
+        .filter((row) => row._count.units > 0)
+        .map((row) => [row.entryId, row._sum.units ? d(row._sum.units) : 0])
+    );
+
+    return entries.map(({ loan, insurance, ...e }) => ({
       ...e,
       value: d(e.value),
       loan: loan ? serializeLoan(loan) : null,
       insurance: insurance ?? null,
-      units: history.some((h) => h.units != null)
-        ? history.reduce((s, h) => s + (h.units ? d(h.units) : 0), 0)
-        : null,
+      units: unitsByEntry.get(e.id) ?? null,
     }));
   }
 
@@ -222,7 +278,7 @@ export class EntriesService {
   async findByIdWithHistory(id: string, userId: string) {
     const entry = await prisma.entry.findFirst({
       where: { id, userId },
-      include: { history: { orderBy: { createdAt: "desc" } } },
+      include: { history: { orderBy: HISTORY_ORDER_DESC } },
     });
     if (!entry) return null;
     const { history, ...rest } = entry;
@@ -236,9 +292,10 @@ export class EntriesService {
     const { units, pricePerShare, stockCode, bankCode, createdAt, note, includeInChart, ...rest } =
       data;
     const timestamp = createdAt ? new Date(createdAt) : undefined;
+    const premium = await entitlementsService.isPremium(userId);
 
     const entry = await prisma.$transaction(async (tx) => {
-      await assertCanCreateEntry(tx, userId);
+      await assertCanCreateEntry(tx, userId, premium);
       const created = await tx.entry.create({
         data: {
           ...rest,
@@ -268,31 +325,51 @@ export class EntriesService {
   }
 
   async update(id: string, data: UpdateEntry, userId: string) {
-    const existing = await prisma.entry.findFirst({ where: { id, userId } });
-    if (!existing) return null;
     // `createdAt` is not an entry-column edit here — it dates the appended
-    // history line (e.g. back-dating an added record), so pull it out of the
-    // entry update payload.
-    const { units, pricePerShare, createdAt, ...updateData } = data;
+    // history line (e.g. back-dating an added record). `delta` is that line's
+    // change; `value` (older app builds) is the new balance it should reach.
+    const { units, pricePerShare, createdAt, value, delta, ...updateData } = data;
     const cleaned = Object.fromEntries(
       Object.entries(updateData).filter(([, v]) => v !== undefined)
     ) as Parameters<typeof prisma.entry.update>[0]["data"];
-    const entry = await prisma.entry.update({ where: { id }, data: cleaned });
-    if (data.value !== undefined && existing) {
-      const delta = d(entry.value) - d(existing.value);
-      await prisma.entryHistory.create({
-        data: {
-          entryId: id,
-          delta,
-          balance: d(entry.value),
+
+    return prisma.$transaction(async (tx) => {
+      // Lock first, then read: the delta must be measured against the balance
+      // this write actually replaces, not one a concurrent write already moved.
+      await lockEntries(tx, userId, [id]);
+      const existing = await tx.entry.findFirst({ where: { id, userId } });
+      if (!existing) return null;
+
+      // A `delta` lands on the balance held now, so a record added from a stale
+      // screen still adds what the user typed; a `value` would replace whatever
+      // another device recorded in the meantime.
+      const change =
+        delta !== undefined
+          ? new Prisma.Decimal(delta)
+          : value !== undefined
+            ? new Prisma.Decimal(value).minus(existing.value)
+            : undefined;
+      if (change?.plus(existing.value).isNegative()) {
+        throw new InsufficientBalanceError(
+          LIABILITY_SET.has(existing.topCategory) ? "還款金額超過目前負債" : "支出金額超過目前餘額"
+        );
+      }
+
+      if (Object.keys(cleaned).length > 0) {
+        await tx.entry.update({ where: { id }, data: cleaned });
+      }
+      if (change !== undefined) {
+        await postHistory(tx, id, {
+          delta: change,
           units: units ?? null,
           pricePerShare: pricePerShare ?? null,
           note: data.note ?? null,
           ...(createdAt ? { createdAt: new Date(createdAt) } : {}),
-        },
-      });
-    }
-    return { ...entry, value: d(entry.value) };
+        });
+      }
+      const [entry] = await this.listShape(tx, { id, userId });
+      return entry ?? null;
+    });
   }
 
   async delete(id: string, userId: string) {
@@ -306,49 +383,26 @@ export class EntriesService {
   // Same shape as insurance.service.ts / loans.service.ts — null means "not
   // yours or not there", which the route turns into a 404.
   async updateHistory(historyId: string, data: UpdateEntryHistory, userId: string) {
-    const existing = await prisma.entryHistory.findFirst({
+    const owned = await prisma.entryHistory.findFirst({
       where: { id: historyId, entry: { userId } },
+      select: { entryId: true },
     });
-    if (!existing) return null;
+    if (!owned) return null;
 
-    const existingDelta = d(existing.delta);
-    const existingBalance = d(existing.balance);
-    const newDelta = data.delta ?? existingDelta;
-    const deltaDiff = newDelta - existingDelta;
-
-    await prisma.entryHistory.update({
-      where: { id: historyId },
-      data: {
-        note: data.note !== undefined ? data.note : existing.note,
-        createdAt: data.createdAt !== undefined ? new Date(data.createdAt) : existing.createdAt,
-        units: data.units !== undefined ? data.units : dn(existing.units),
-        pricePerShare:
-          data.pricePerShare !== undefined ? data.pricePerShare : dn(existing.pricePerShare),
-        delta: newDelta,
-        balance: existingBalance + deltaDiff,
-      },
+    return prisma.$transaction(async (tx) => {
+      await lockEntries(tx, userId, [owned.entryId]);
+      const revised = await reviseHistory(tx, historyId, {
+        ...(data.delta !== undefined ? { delta: data.delta } : {}),
+        ...(data.units !== undefined ? { units: data.units } : {}),
+        ...(data.pricePerShare !== undefined ? { pricePerShare: data.pricePerShare } : {}),
+        ...(data.note !== undefined ? { note: data.note } : {}),
+        ...(data.createdAt !== undefined ? { createdAt: new Date(data.createdAt) } : {}),
+      });
+      // Deleted between the ownership check and the lock.
+      if (!revised) return null;
+      const updated = await tx.entryHistory.findUniqueOrThrow({ where: { id: historyId } });
+      return serializeHistory(updated);
     });
-
-    if (deltaDiff !== 0) {
-      await prisma.entryHistory.updateMany({
-        where: { entryId: existing.entryId, createdAt: { gt: existing.createdAt } },
-        data: { balance: { increment: deltaDiff } },
-      });
-
-      const last = await prisma.entryHistory.findFirst({
-        where: { entryId: existing.entryId },
-        orderBy: { createdAt: "desc" },
-      });
-      if (last) {
-        await prisma.entry.update({
-          where: { id: existing.entryId },
-          data: { value: d(last.balance) },
-        });
-      }
-    }
-
-    const updated = await prisma.entryHistory.findUniqueOrThrow({ where: { id: historyId } });
-    return serializeHistory(updated);
   }
 
   // Scoped through the parent Entry for the same reason as updateHistory above.
@@ -356,59 +410,51 @@ export class EntriesService {
   // route's ownership check is a concurrent delete, and "already gone" is the
   // outcome the caller wanted.
   async deleteHistory(historyId: string, userId: string) {
-    const existing = await prisma.entryHistory.findFirst({
+    const owned = await prisma.entryHistory.findFirst({
       where: { id: historyId, entry: { userId } },
+      select: { entryId: true },
     });
-    if (!existing) return;
-    const existingDelta = d(existing.delta);
+    if (!owned) return;
 
-    await prisma.entryHistory.delete({ where: { id: historyId } });
-
-    await prisma.entryHistory.updateMany({
-      where: { entryId: existing.entryId, createdAt: { gt: existing.createdAt } },
-      data: { balance: { increment: -existingDelta } },
-    });
-
-    const last = await prisma.entryHistory.findFirst({
-      where: { entryId: existing.entryId },
-      orderBy: { createdAt: "desc" },
-    });
-    await prisma.entry.update({
-      where: { id: existing.entryId },
-      data: { value: last ? d(last.balance) : 0 },
+    await prisma.$transaction(async (tx) => {
+      await lockEntries(tx, userId, [owned.entryId]);
+      await removeHistory(tx, historyId);
     });
   }
 
-  async createHistory(
-    entryId: string,
-    data: {
-      delta: number;
-      balance: number;
-      units?: number | null;
-      pricePerShare?: number | null;
-      note?: string;
-      createdAt?: Date;
-    }
-  ) {
-    const payload: Parameters<typeof prisma.entryHistory.create>[0]["data"] = {
-      entryId,
-      delta: data.delta,
-      balance: data.balance,
-      units: data.units ?? null,
-      pricePerShare: data.pricePerShare ?? null,
-      note: data.note ?? null,
-    };
-    if (data.createdAt) payload.createdAt = data.createdAt;
-    const row = await prisma.entryHistory.create({ data: payload });
-    return serializeHistory(row);
+  // Entries created before EntryHistory existed have a value but no rows. Give
+  // them the single "初始建立" row their history screen needs. Re-checked under
+  // the entry lock, so two screens opening at once can't both insert it.
+  async ensureInitialHistory(entryId: string, userId: string) {
+    return prisma.$transaction(async (tx) => {
+      await lockEntries(tx, userId, [entryId]);
+      const entry = await tx.entry.findFirst({ where: { id: entryId, userId } });
+      if (!entry || d(entry.value) === 0) return null;
+      if ((await tx.entryHistory.count({ where: { entryId } })) > 0) return null;
+      const row = await tx.entryHistory.create({
+        data: {
+          entryId,
+          delta: entry.value,
+          balance: entry.value,
+          note: "初始建立",
+          createdAt: entry.createdAt,
+        },
+      });
+      return serializeHistory(row);
+    });
   }
 
-  // Moves a balance between two entries (流動資金/負債/應收款 only), writing one
+  // Moves money between two entries (流動資金/負債/應收款 only), writing one
   // EntryHistory row on each side inside a single transaction so the two
-  // balances never observably diverge. `fee`, when set, is deducted from the
-  // source on top of `amount` — the target always receives `amount` exactly.
+  // balances never observably diverge. `fee`, when set, leaves the source on
+  // top of `amount` — the target always receives `amount` exactly.
+  //
+  // Direction follows the money, so liabilities move the opposite way to
+  // assets: bank → credit card is a repayment (both go down), credit card →
+  // wallet is a cash advance (both go up, the debt by amount + fee).
   async transfer(data: TransferEntry, userId: string) {
     return prisma.$transaction(async (tx) => {
+      await lockEntries(tx, userId, [data.fromEntryId, data.toEntryId]);
       const [from, to] = await Promise.all([
         tx.entry.findFirst({ where: { id: data.fromEntryId, userId } }),
         tx.entry.findFirst({ where: { id: data.toEntryId, userId } }),
@@ -420,25 +466,28 @@ export class EntriesService {
       }
 
       const fee = data.fee ?? 0;
-      const fromDebit = data.amount + fee;
-      const fromBalance = d(from.value) - fromDebit;
-      if (fromBalance < 0) throw new InsufficientBalanceError();
-      const toBalance = d(to.value) + data.amount;
+      const fromDelta = new Prisma.Decimal(data.amount + fee).times(-inflowSign(from.topCategory));
+      const toDelta = new Prisma.Decimal(data.amount).times(inflowSign(to.topCategory));
+      // Only an asset can run short; a liability source just grows the debt.
+      if (new Prisma.Decimal(from.value).plus(fromDelta).isNegative()) {
+        throw new InsufficientBalanceError();
+      }
+      if (new Prisma.Decimal(to.value).plus(toDelta).isNegative()) {
+        throw new InvalidTransferError(`還款金額超過「${to.name}」的剩餘負債`);
+      }
 
       const timestamp = data.createdAt ? new Date(data.createdAt) : undefined;
       const fromNote = data.note ?? `轉帳至「${to.name}」${fee > 0 ? `（含手續費 $${fee}）` : ""}`;
       const toNote = data.note ?? `轉帳自「${from.name}」`;
 
-      // Disjoint rows (different entryId) — safe to write both sides at once
-      // rather than four sequential round trips inside the transaction.
-      const [, updatedTo] = await Promise.all([
-        postTransferEntryHistory(tx, from.id, -fromDebit, fromBalance, fromNote, timestamp),
-        postTransferEntryHistory(tx, to.id, data.amount, toBalance, toNote, timestamp),
-      ]);
+      // Sequential: both sides run on the transaction's one connection anyway.
+      await postHistory(tx, from.id, { delta: fromDelta, note: fromNote, createdAt: timestamp });
+      await postHistory(tx, to.id, { delta: toDelta, note: toNote, createdAt: timestamp });
 
+      const shaped = await this.listShape(tx, { id: { in: [from.id, to.id] }, userId });
       return {
-        from: { ...from, value: fromBalance },
-        to: { ...updatedTo, value: d(updatedTo.value) },
+        from: shaped.find((e) => e.id === from.id)!,
+        to: shaped.find((e) => e.id === to.id)!,
       };
     });
   }
@@ -461,6 +510,10 @@ export class EntriesService {
         totalLiabilities += value;
         continue;
       }
+      // An emptied account has no share of the whole, and a negative one would
+      // push the others past 100% — and with no positive asset at all every
+      // percentage would be 0/0 = NaN (null in the JSON).
+      if (value <= 0) continue;
       totalAssets += value;
       byTopCategory.set(e.topCategory, (byTopCategory.get(e.topCategory) ?? 0) + value);
       assetValues.push({ id: e.id, name: e.name, value });
@@ -493,14 +546,38 @@ export class EntriesService {
     });
     if (entries.length === 0) return { range, points: [] };
 
-    const rows = await prisma.entryHistory.findMany({
-      where: { entryId: { in: entries.map((e) => e.id) } },
-      select: { entryId: true, balance: true, createdAt: true },
-      orderBy: { createdAt: "asc" },
-    });
+    const entryIds = entries.map((e) => e.id);
+    const clock = chartClock(Date.now());
+    const select = { entryId: true, balance: true, createdAt: true } as const;
+
+    let rows: BalancePoint[];
+    if (range === "all") {
+      rows = await prisma.entryHistory.findMany({
+        where: { entryId: { in: entryIds } },
+        select,
+        orderBy: HISTORY_ORDER_ASC,
+      });
+    } else {
+      // From before the range only the balance each entry carried into it
+      // matters: one row per entry instead of its whole past.
+      const start = rangeStart(range, clock);
+      const carried = await prisma.$queryRaw<BalancePoint[]>`
+        SELECT DISTINCT ON ("entryId") "entryId", "balance", "createdAt"
+        FROM "EntryHistory"
+        WHERE "entryId" IN (${Prisma.join(entryIds)}) AND "createdAt" < ${start}
+        ORDER BY "entryId", "createdAt" DESC, "id" DESC`;
+      const within = await prisma.entryHistory.findMany({
+        where: { entryId: { in: entryIds }, createdAt: { gte: start } },
+        select,
+        orderBy: HISTORY_ORDER_ASC,
+      });
+      // Every carried row predates every row in the range, so each entry's
+      // rows stay in canonical order.
+      rows = [...carried, ...within];
+    }
     if (rows.length === 0) return { range, points: [] };
 
-    const buckets = buildBuckets(range, rows[0]!.createdAt);
+    const buckets = buildBuckets(range, rows[0]!.createdAt, clock);
     const byEntry = new Map<string, { createdAt: Date; balance: number }[]>();
     for (const r of rows) {
       const list = byEntry.get(r.entryId);
@@ -538,7 +615,7 @@ export class EntriesService {
 
       return {
         period: bucket.period,
-        date: bucket.end.toISOString(),
+        date: bucket.date.toISOString(),
         totalAssets,
         totalLiabilities,
         netWorth: totalAssets - totalLiabilities,

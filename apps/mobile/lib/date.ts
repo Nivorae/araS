@@ -4,8 +4,13 @@
 // app (EntryForm, InsuranceForm, LoanFormFields, DividendForm, entry
 // transfer) reads/writes dates through these three functions so the fix
 // lives in one place.
+//
+// Accepts a full ISO datetime too: the API returns saved dates that way
+// ("2024-03-15T00:00:00.000Z"), and a date-only value is stored at UTC
+// midnight, so its first 10 characters are the saved date. Splitting the whole
+// string left the day as NaN, and every loan/insurance edit form showed today.
 export function parseISODate(s: string): Date {
-  const [y, m, d] = s.split("-").map(Number);
+  const [y, m, d] = s.slice(0, 10).split("-").map(Number);
   if (!y || !m || !d) return new Date();
   return new Date(y, m - 1, d);
 }
@@ -18,6 +23,24 @@ export function toISODate(d: Date): string {
 
 export function todayISO(): string {
   return toISODate(new Date());
+}
+
+/**
+ * Moves a timestamp to another local day ("YYYY-MM-DD") but keeps its local
+ * time of day, so a re-dated record keeps its place among the records made
+ * alongside it — sending the bare date would stamp it at UTC midnight instead.
+ * Capped at now: a record can't be dated after the moment it is edited.
+ */
+export function moveToLocalDate(iso: string, isoDate: string): string {
+  const original = new Date(iso);
+  const moved = parseISODate(isoDate);
+  moved.setHours(
+    original.getHours(),
+    original.getMinutes(),
+    original.getSeconds(),
+    original.getMilliseconds()
+  );
+  return new Date(Math.min(moved.getTime(), Date.now())).toISOString();
 }
 
 export function formatDisplayDate(s: string): string {

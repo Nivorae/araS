@@ -3,6 +3,7 @@ import { auth } from "@clerk/nextjs/server";
 import { UpdateInsuranceSchema } from "@repo/shared";
 import { insuranceService, PremiumRequiredError } from "@/services/insurance.service";
 import { ok, err, handleError } from "@/lib/api-response";
+import { readJson } from "@/lib/read-json";
 import { logSecurityEvent } from "@/lib/security-log";
 
 export async function GET(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
@@ -37,7 +38,7 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
       logSecurityEvent({ type: "ownership_violation", userId, resource: `insurances/${id}` });
       return err("NOT_FOUND", "Insurance not found", 404);
     }
-    const data = UpdateInsuranceSchema.parse(await req.json());
+    const data = UpdateInsuranceSchema.parse(await readJson(req));
     const insurance = await insuranceService.update(id, data, userId);
     return ok(insurance);
   } catch (e) {

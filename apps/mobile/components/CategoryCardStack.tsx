@@ -1,17 +1,18 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
 import {
   Animated,
+  FlatList,
   LayoutChangeEvent,
   PanResponder,
   Pressable,
-  ScrollView,
   StyleSheet,
   Text,
   View,
 } from "react-native";
 import { ArrowDown, ArrowUp, type LucideIcon } from "lucide-react-native";
 import { INSURANCE_TYPE_LABELS, type Entry } from "@repo/shared";
-import { formatCurrency } from "@/lib/format";
+import { formatCurrency, formatTWDSpoken } from "@/lib/format";
+import { isReduceMotionEnabled } from "@/hooks/useReduceMotion";
 import { BankLogo } from "./BankLogo";
 
 export interface StackCategory {
@@ -84,6 +85,12 @@ const CONTENT_MOUNT_DELAY = 110;
 const CONTENT_FADE_IN = 250;
 const CONTENT_FADE_OUT = 300;
 const CONTENT_UNMOUNT_DELAY = 340;
+// Card headers sit in bands as little as ~50pt tall (six categories on an
+// iPhone SE), so their text may grow with Dynamic Type only this far before
+// the next card covers the total.
+const HEADER_MAX_FONT_SCALE = 1.2;
+
+const EntrySeparator = () => <View style={st.separator} />;
 
 export const CategoryCardStack = forwardRef<CategoryCardStackHandle, Props>(
   function CategoryCardStack(
@@ -108,11 +115,14 @@ export const CategoryCardStack = forwardRef<CategoryCardStackHandle, Props>(
     const getSortDir = (name: string): "asc" | "desc" => sortDirs[name] ?? "desc";
     const toggleSort = (name: string) =>
       setSortDirs((prev) => ({ ...prev, [name]: getSortDir(name) === "desc" ? "asc" : "desc" }));
-    // Measured ONCE. The zone is sized for the expanded state and never
-    // resizes, so a second measurement would only ever re-report the same
-    // number — and restart the card springs for nothing if it didn't.
+    // The zone is sized for the expanded state and keeps its height while cards
+    // open and close; it changes only when the window does (iPad rotation,
+    // Split View / Stage Manager resize). Then the fan is laid out again —
+    // measured only once, the lower cards stayed clipped below the new edge.
     const [zoneHeight, setZoneHeight] = useState(0);
-    const measured = useRef(false);
+    // The geometry the cards were last placed for; a change means "re-lay out",
+    // which places them instantly instead of springing.
+    const placedFor = useRef("");
 
     const contentOpacity = useRef(new Animated.Value(0)).current;
     const openTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -147,6 +157,11 @@ export const CategoryCardStack = forwardRef<CategoryCardStackHandle, Props>(
       if (zoneHeight === 0) return;
       const firstRun = !initialized.current;
       initialized.current = true;
+      const geometry = `${zoneHeight}:${collapsedOffset}`;
+      const relayout = placedFor.current !== geometry;
+      placedFor.current = geometry;
+      // First measure, a window resize, or Reduce Motion: jump, don't spring.
+      const instant = firstRun || relayout || isReduceMotionEnabled();
       // A selection that no longer maps to a visible card — its category was
       // removed while this stack stayed mounted (e.g. the user deleted the last
       // policy on the insurance detail screen) — must behave as collapsed.
@@ -165,8 +180,7 @@ export const CategoryCardStack = forwardRef<CategoryCardStackHandle, Props>(
         if (collapsing) target = defaultY;
         else if (selectedName === cat.name) target = 0;
         else target = offScreenY;
-        if (firstRun) {
-          // place cards instantly on first measure — no intro fan-out
+        if (instant) {
           yMap.current[cat.name]!.setValue(target);
         } else {
           const cfg = collapsing ? STACK_SPRING_CLOSE : STACK_SPRING_OPEN;
@@ -184,7 +198,8 @@ export const CategoryCardStack = forwardRef<CategoryCardStackHandle, Props>(
     useEffect(() => {
       if (lastEntranceKey.current === entranceKey) return;
       lastEntranceKey.current = entranceKey;
-      if (zoneHeight === 0 || selectedName !== null) return;
+      // Reduce Motion: the cards simply stay where they rest.
+      if (zoneHeight === 0 || selectedName !== null || isReduceMotionEnabled()) return;
       const offScreenY = Math.round(zoneHeight * 1.3);
       const order = [...categories.keys()].reverse();
       order.forEach((index) => yMap.current[categories[index]!.name]!.setValue(offScreenY));
@@ -281,7 +296,9 @@ export const CategoryCardStack = forwardRef<CategoryCardStackHandle, Props>(
 
     const springPeek = (name: string, to: number) => {
       const v = peekMap.current[name];
-      if (v) Animated.spring(v, { toValue: to, ...STACK_SPRING_OPEN }).start();
+      if (!v) return;
+      if (isReduceMotionEnabled()) v.setValue(to);
+      else Animated.spring(v, { toValue: to, ...STACK_SPRING_OPEN }).start();
     };
 
     // Lift `name` (null = lift none), dropping whichever card was lifted before.
@@ -333,13 +350,11 @@ export const CategoryCardStack = forwardRef<CategoryCardStackHandle, Props>(
       })
     ).current;
 
-    // Measure height once (drives layout); refresh the window offset each layout.
+    // Height drives the fan; the window offset drives the scrub hit-testing.
+    // Rounded so sub-point layout jitter can't re-lay the deck out.
     const onLayout = (e: LayoutChangeEvent) => {
-      const h = e.nativeEvent.layout.height;
-      if (!measured.current && h > 0) {
-        measured.current = true;
-        setZoneHeight(h);
-      }
+      const h = Math.round(e.nativeEvent.layout.height);
+      if (h > 0) setZoneHeight(h);
       zoneViewRef.current?.measureInWindow((_x, y) => {
         zoneTopRef.current = y;
       });
@@ -347,7 +362,11 @@ export const CategoryCardStack = forwardRef<CategoryCardStackHandle, Props>(
 
     return (
       <View ref={zoneViewRef} style={st.zone} onLayout={onLayout} {...pan.panHandlers}>
-        {selectedName !== null && <Pressable style={StyleSheet.absoluteFill} onPress={collapse} />}
+        {/* Tap-outside-to-collapse. Hidden from VoiceOver, which collapses via
+            the expanded card's own header (or the escape gesture). */}
+        {selectedName !== null && (
+          <Pressable style={StyleSheet.absoluteFill} onPress={collapse} accessible={false} />
+        )}
 
         {categories.map((cat, index) => {
           const isSelected = selectedName === cat.name;
@@ -362,13 +381,27 @@ export const CategoryCardStack = forwardRef<CategoryCardStackHandle, Props>(
           const y = yMap.current[cat.name]!;
           const peek = peekMap.current[cat.name]!;
           const dir = getSortDir(cat.name);
-          const sortedEntries = [...cat.entries].sort((a, b) =>
-            dir === "desc" ? b.value - a.value : a.value - b.value
-          );
+          // Only the open card lists its entries, so only it needs them sorted.
+          const sortedEntries = isDisplayed
+            ? [...cat.entries].sort((a, b) =>
+                dir === "desc" ? b.value - a.value : a.value - b.value
+              )
+            : [];
+          // While a card is open the others sit off-screen: keep VoiceOver on
+          // the open one.
+          const hiddenFromA11y = selectedName !== null && !isSelected;
+          const totalSpoken = isInsurance
+            ? `共 ${cat.entries.length} 張保單`
+            : hideBalance
+              ? "金額已隱藏"
+              : formatTWDSpoken(cat.total);
 
           return (
             <Animated.View
               key={cat.name}
+              accessibilityElementsHidden={hiddenFromA11y}
+              importantForAccessibility={hiddenFromA11y ? "no-hide-descendants" : "auto"}
+              onAccessibilityEscape={isSelected ? collapse : undefined}
               style={[
                 st.card,
                 {
@@ -385,9 +418,20 @@ export const CategoryCardStack = forwardRef<CategoryCardStackHandle, Props>(
               <Pressable
                 onPress={() => handleCardPress(cat.name)}
                 style={[st.header, isInsurance && st.headerRow]}
+                accessibilityRole="button"
+                accessibilityLabel={`${cat.name}，${totalSpoken}`}
+                accessibilityState={{ expanded: isSelected }}
               >
-                <Text style={[st.headerTitle, { color: cat.textColor }]}>{cat.name}</Text>
-                <Text style={[st.headerTotal, { color: cat.textColor }]}>
+                <Text
+                  style={[st.headerTitle, { color: cat.textColor }]}
+                  maxFontSizeMultiplier={HEADER_MAX_FONT_SCALE}
+                >
+                  {cat.name}
+                </Text>
+                <Text
+                  style={[st.headerTotal, { color: cat.textColor }]}
+                  maxFontSizeMultiplier={HEADER_MAX_FONT_SCALE}
+                >
                   {isInsurance
                     ? `共 ${cat.entries.length} 張保單`
                     : hideBalance
@@ -406,6 +450,8 @@ export const CategoryCardStack = forwardRef<CategoryCardStackHandle, Props>(
                         onPress={() => toggleSort(cat.name)}
                         style={st.sortBtn}
                         hitSlop={8}
+                        accessibilityRole="button"
+                        accessibilityLabel={`依金額排序，目前${dir === "desc" ? "由大到小" : "由小到大"}`}
                       >
                         <Text style={[st.sortText, { color: cat.textColor }]}>金額</Text>
                         {dir === "desc" ? (
@@ -416,17 +462,26 @@ export const CategoryCardStack = forwardRef<CategoryCardStackHandle, Props>(
                       </Pressable>
                     </View>
                   )}
-                  <ScrollView
+                  {/* Virtualised: a Premium account's category can hold any
+                      number of entries, and the card mounts its list on open. */}
+                  <FlatList
+                    data={sortedEntries}
+                    keyExtractor={(entry) => entry.id}
                     contentContainerStyle={st.listContent}
                     showsVerticalScrollIndicator={false}
-                  >
-                    {sortedEntries.map((entry) => {
+                    ItemSeparatorComponent={EntrySeparator}
+                    renderItem={({ item: entry }) => {
                       const EntryIcon = getEntryIcon(cat.name, entry.subCategory);
                       return (
                         <Pressable
-                          key={entry.id}
                           onPress={() => onEntryClick(entry)}
                           style={st.entryRow}
+                          accessibilityRole="button"
+                          accessibilityLabel={
+                            entry.insurance
+                              ? INSURANCE_TYPE_LABELS[entry.insurance.insuranceType]
+                              : `${entry.name}，${hideBalance ? "金額已隱藏" : formatTWDSpoken(entry.value)}`
+                          }
                         >
                           {!entry.insurance && (
                             <View style={st.entryIcon}>
@@ -454,16 +509,20 @@ export const CategoryCardStack = forwardRef<CategoryCardStackHandle, Props>(
                           <Text style={st.chevron}>›</Text>
                         </Pressable>
                       );
-                    })}
-                    {onAddClick && (
-                      <Pressable
-                        onPress={() => onAddClick(cat.name)}
-                        style={[st.entryRow, st.addRow]}
-                      >
-                        <Text style={st.addText}>+ 新增</Text>
-                      </Pressable>
-                    )}
-                  </ScrollView>
+                    }}
+                    ListFooterComponent={
+                      onAddClick ? (
+                        <Pressable
+                          onPress={() => onAddClick(cat.name)}
+                          style={[st.entryRow, st.addRow]}
+                          accessibilityRole="button"
+                          accessibilityLabel={`新增${cat.name}`}
+                        >
+                          <Text style={st.addText}>+ 新增</Text>
+                        </Pressable>
+                      ) : null
+                    }
+                  />
                 </Animated.View>
               )}
             </Animated.View>
@@ -516,7 +575,10 @@ const st = StyleSheet.create({
     backgroundColor: "rgba(255,255,255,0.45)",
   },
   sortText: { fontSize: 11, fontWeight: "600" },
-  listContent: { paddingHorizontal: "6.5%", gap: 7, paddingTop: 8, paddingBottom: 12 },
+  // Rows are spaced by EntrySeparator, not `gap`: a FlatList also puts its
+  // virtualisation spacers in this container, and `gap` would pad them too.
+  listContent: { paddingHorizontal: "6.5%", paddingTop: 8, paddingBottom: 12 },
+  separator: { height: 7 },
   entryRow: {
     flexDirection: "row",
     alignItems: "center",
@@ -538,6 +600,7 @@ const st = StyleSheet.create({
   entryName: { flex: 1, fontSize: 13, fontWeight: "600", color: "#1c1c1e" },
   entryValue: { fontSize: 12, color: "#1c1c1e" },
   chevron: { fontSize: 11, color: "rgba(0,0,0,0.3)" },
-  addRow: { justifyContent: "center", marginTop: 4 },
+  // 11 = the 7pt row spacing + the 4pt extra the add row always had.
+  addRow: { justifyContent: "center", marginTop: 11 },
   addText: { fontSize: 13, fontWeight: "600", color: "#1c1c1e" },
 });

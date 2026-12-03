@@ -1,8 +1,10 @@
 import { useEffect, useRef } from "react";
 import { Animated, Easing, StyleSheet, Text, View } from "react-native";
+import { useIsFocused } from "expo-router/react-navigation";
 import { useResponsive } from "@/hooks/useResponsive";
+import { useReduceMotion } from "@/hooks/useReduceMotion";
 
-// Mirrors apps/web/app/welcome/page.tsx: each card "breathes" (scale oscillation
+// Mirrors apps/web/app/(app)/welcome/page.tsx: each card "breathes" (scale oscillation
 // by depth) and enters with a staggered scale-pop. Outer transform = enter,
 // inner = breathe, so the final scale is enter × breathe (same as the web's
 // nested DOM animations). Extracted so any screen can drop in the same
@@ -81,7 +83,7 @@ const CARDS: CardConfig[] = [
     durationMs: 6100,
   },
   {
-    name: "應收帳款",
+    name: "應收款",
     color: "#FFFFFF",
     textColor: "#1c1c1e",
     value: "$15,000",
@@ -95,11 +97,27 @@ const CARDS: CardConfig[] = [
 
 const ENTER_DELAYS = [40, 160, 280, 400, 520];
 
-function FloatingCard({ card, index, size }: { card: CardConfig; index: number; size: number }) {
+function FloatingCard({
+  card,
+  index,
+  size,
+  animate,
+}: {
+  card: CardConfig;
+  index: number;
+  size: number;
+  animate: boolean;
+}) {
   const enter = useRef(new Animated.Value(0)).current; // 0 → 1, scale-pop on mount
   const breathe = useRef(new Animated.Value(0)).current; // 0 ↔ 1 looping
 
   useEffect(() => {
+    if (!animate) {
+      // Still: fully entered, at rest.
+      enter.setValue(1);
+      breathe.setValue(0);
+      return;
+    }
     const half = card.durationMs / 2;
     const loop = Animated.loop(
       Animated.sequence([
@@ -132,7 +150,7 @@ function FloatingCard({ card, index, size }: { card: CardConfig; index: number; 
       seq.stop();
       loop.stop();
     };
-  }, [card.durationMs, index, enter, breathe]);
+  }, [card.durationMs, index, enter, breathe, animate]);
 
   const { min, max } = DEPTH_SCALE[card.depth];
   const enterScale = enter.interpolate({
@@ -176,21 +194,39 @@ function FloatingCard({ card, index, size }: { card: CardConfig; index: number; 
   );
 }
 
-export function FloatingCardsBackground() {
+interface FloatingCardsBackgroundProps {
+  /**
+   * False draws the cards still. For screens that mostly cover them (the
+   * paywall's overlay and sheet), where five endless loops cost GPU time for an
+   * effect nobody sees.
+   */
+  animated?: boolean;
+}
+
+export function FloatingCardsBackground({ animated = true }: FloatingCardsBackgroundProps = {}) {
   const { isTablet, width } = useResponsive();
+  const reduceMotion = useReduceMotion();
+  // The loops would otherwise keep running under whatever screen is pushed on
+  // top of this one.
+  const isFocused = useIsFocused();
+  const animate = animated && isFocused && !reduceMotion;
   // A centred stage keeps the composition at phone proportions, so on an iPad
   // the cards frame the logo instead of splaying out to the far edges of a
   // 768–1366pt screen. The cards' left/right offsets are relative to it.
   const stageWidth = Math.min(width, isTablet ? 600 : 430);
   const cardSize = isTablet ? 172 : 136;
 
+  // Purely decorative: pointerEvents only blocks touches, VoiceOver would still
+  // read every fake balance ("投資 $82,500"…) before the real buttons.
   return (
     <View
       pointerEvents="none"
+      accessibilityElementsHidden
+      importantForAccessibility="no-hide-descendants"
       style={[styles.stage, { width: stageWidth, marginLeft: -stageWidth / 2 }]}
     >
       {CARDS.map((card, i) => (
-        <FloatingCard key={card.name} card={card} index={i} size={cardSize} />
+        <FloatingCard key={card.name} card={card} index={i} size={cardSize} animate={animate} />
       ))}
     </View>
   );

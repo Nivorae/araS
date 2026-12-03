@@ -59,6 +59,26 @@ jobs:
       - run: pnpm db:generate
       - run: pnpm turbo run type-check
 
+  # The unit tests (services, routes, store, components) never ran in CI before;
+  # they need no secrets or database — Prisma is mocked.
+  test:
+    name: Test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+      - uses: actions/cache@v4
+        with:
+          path: apps/web/node_modules/.prisma
+          key: prisma-${{ runner.os }}-${{ hashFiles('apps/web/prisma/schema.prisma') }}
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm db:generate
+      - run: pnpm turbo run test
+
   build:
     name: Build
     runs-on: ubuntu-latest
@@ -87,6 +107,22 @@ jobs:
           CLERK_SECRET_KEY: ${{ secrets.CLERK_SECRET_KEY }}
           DIRECT_URL: ${{ secrets.DIRECT_URL }}
 
+  # Catches stories that type-check but fail to bundle (a broken import, a
+  # component that now needs a mock). Needs no secrets: the stories run on the
+  # guest-mode demo data. `--test` skips docs/autodocs — only bundling matters here.
+  storybook:
+    name: Storybook Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm turbo run build-storybook --filter=@repo/web -- --test
+
   security:
     name: Security Scan
     runs-on: ubuntu-latest
@@ -99,8 +135,9 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       # The full audit report is ~500MB of JSON paths; the default heap OOMs
-      # (exit 134) and continue-on-error hides it, so the scan silently never ran.
+      # (exit 134). Blocking: a high or critical advisory fails the build.
+      # Deliberate exceptions are listed, with reasons, in
+      # docs/security/dependency-audit-exceptions.md.
       - run: pnpm audit --audit-level=high
-        continue-on-error: true
         env:
           NODE_OPTIONS: --max-old-space-size=8192

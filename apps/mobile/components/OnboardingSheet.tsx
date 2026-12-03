@@ -46,6 +46,8 @@ const STEPS = [
   },
 ] as const;
 
+const TEXT_MAX_FONT_SCALE = 2;
+
 interface Props {
   visible: boolean;
   onClose: () => void;
@@ -110,8 +112,14 @@ export function OnboardingSheet({ visible, onClose }: Props) {
                 <View style={s.iconBubble}>
                   <Icon size={30} color="#4b5563" />
                 </View>
-                <Text style={s.title}>{title}</Text>
-                <Text style={s.body}>{body}</Text>
+                {/* Capped so the sheet, which grows with its content, still
+                    fits an iPhone SE with the 繼續 button on screen. */}
+                <Text style={s.title} maxFontSizeMultiplier={TEXT_MAX_FONT_SCALE}>
+                  {title}
+                </Text>
+                <Text style={s.body} maxFontSizeMultiplier={TEXT_MAX_FONT_SCALE}>
+                  {body}
+                </Text>
               </View>
             ))}
           </ScrollView>
@@ -127,9 +135,12 @@ export function OnboardingSheet({ visible, onClose }: Props) {
       <View style={[s.actions, { paddingBottom: bottomPad }]}>
         <Pressable
           onPress={handleNext}
+          accessibilityRole="button"
           style={({ pressed }) => [s.btn, { opacity: pressed ? 0.85 : 1 }]}
         >
-          <Text style={s.btnText}>{isLastStep ? "開始使用" : "繼續"}</Text>
+          <Text style={s.btnText} maxFontSizeMultiplier={TEXT_MAX_FONT_SCALE}>
+            {isLastStep ? "開始使用" : "繼續"}
+          </Text>
         </Pressable>
       </View>
     </BottomSheet>
@@ -148,8 +159,10 @@ const s = StyleSheet.create({
     marginTop: 10,
   },
 
-  // 固定高度，讓三頁不會因為文案長短不同而讓 sheet 高度跳動。
-  pagerZone: { height: 250, marginTop: 18 },
+  // All three pages share one ScrollView, so it is as tall as the tallest page
+  // and the sheet still doesn't jump between pages. A minimum, not a fixed
+  // height: with larger text a fixed 250 cut the copy off mid-sentence.
+  pagerZone: { minHeight: 250, marginTop: 18 },
   slide: { alignItems: "center", justifyContent: "center", paddingHorizontal: 32, gap: 12 },
   iconBubble: {
     width: 64,

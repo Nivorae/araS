@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -15,14 +15,23 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { ArrowLeft, Calendar, Check } from "lucide-react-native";
 import * as Sentry from "@sentry/react-native";
-import { TRANSFER_TOP_CATEGORIES, type Entry } from "@repo/shared";
+import { LIABILITY_TOP_CATEGORIES, TRANSFER_TOP_CATEGORIES, type Entry } from "@repo/shared";
 import { DatePickerModal } from "@/components/DatePickerModal";
+import { EntryMissing } from "@/components/EntryMissing";
 import { useFinanceStore } from "@/store/financeStore";
+import { useConfirmDiscardOnLeave } from "@/hooks/useConfirmDiscard";
 import { useFinanceActions } from "@/hooks/useFinanceActions";
+import { useKeyboardAvoidingOffset } from "@/hooks/useKeyboardAvoidingOffset";
 import { useSheetBottomPadding } from "@/hooks/useSheetBottomPadding";
 import { ApiError } from "@/lib/api";
-import { formatCurrency, toIntegerDigits, formatThousands } from "@/lib/format";
+import { formatCurrency, formatTWDSpoken, toIntegerDigits, formatThousands } from "@/lib/format";
 import { parseISODate, toISODate, todayISO, formatDisplayDate } from "@/lib/date";
+
+// A liability's value is the amount owed, so money moves it the opposite way to
+// an asset: paying into it is a repayment (the debt goes down), paying out of it
+// borrows more (the debt goes up by amount + fee). Same rule as the server's
+// transfer().
+const isLiability = (e: Entry) => LIABILITY_TOP_CATEGORIES.includes(e.topCategory);
 
 export default function TransferEntryScreen() {
   const sheetBottomPad = useSheetBottomPadding();
@@ -72,12 +81,23 @@ export default function TransferEntryScreen() {
   const [showDatePicker, setShowDatePicker] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
+  // Anything filled in or picked asks before the screen is left without saving.
+  const initialDate = useRef(date).current;
+  const dirty =
+    toEntryId != null || amount !== "" || fee !== "" || note.trim() !== "" || date !== initialDate;
+  const allowLeave = useConfirmDiscardOnLeave(dirty && !submitting);
+
+  const keyboardOffset = useKeyboardAvoidingOffset();
+
   const toEntry = useMemo(
     () => candidates.find((e) => e.id === toEntryId) ?? null,
     [candidates, toEntryId]
   );
   const amountValue = parseInt(amount, 10);
+  const feeValue = parseInt(fee, 10) || 0;
   const canSubmit = !!toEntryId && !isNaN(amountValue) && amountValue > 0 && !submitting;
+  // Repaying more than is owed is rejected by the server; say so before the tap.
+  const overpaysDebt = !!toEntry && isLiability(toEntry) && amountValue > toEntry.value;
 
   async function handleSubmit() {
     if (!entry || !toEntryId || !canSubmit) return;
@@ -87,14 +107,22 @@ export default function TransferEntryScreen() {
         fromEntryId: entry.id,
         toEntryId,
         amount: amountValue,
-        ...(fee ? { fee: parseInt(fee, 10) } : {}),
+        ...(feeValue > 0 ? { fee: feeValue } : {}),
         ...(note.trim() ? { note: note.trim() } : {}),
         createdAt: date,
       });
+      allowLeave();
       router.back();
     } catch (e) {
       if (e instanceof ApiError && e.code === "INSUFFICIENT_BALANCE") {
         Alert.alert("餘額不足", "來源項目的餘額不夠支付這筆轉帳（含手續費）。");
+      } else if (
+        e instanceof ApiError &&
+        (e.code === "INVALID_TRANSFER" || e.code === "VALIDATION_ERROR")
+      ) {
+        // An expected rejection (e.g. repaying more than is owed) with a zh-TW
+        // reason from the server — not a crash, so no Sentry report.
+        Alert.alert("無法轉帳", e.message);
       } else if (e instanceof ApiError && e.code === "NETWORK") {
         Alert.alert("網路連線中斷", "轉帳未完成，請確認網路後再試一次。");
       } else {
@@ -106,22 +134,23 @@ export default function TransferEntryScreen() {
     }
   }
 
-  if (!entry) {
-    return (
-      <SafeAreaView style={[s.root, s.center]}>
-        <ActivityIndicator color="#374254" />
-      </SafeAreaView>
-    );
-  }
+  if (!entry) return <EntryMissing />;
 
   return (
-    <View style={s.root}>
+    <View style={s.root} ref={keyboardOffset.ref} onLayout={keyboardOffset.onLayout}>
       <SafeAreaView edges={["top"]} style={{ backgroundColor: "#f2f2f7" }}>
         <View style={s.header}>
-          <TouchableOpacity onPress={() => router.back()} style={s.iconBtn}>
+          <TouchableOpacity
+            onPress={() => router.back()}
+            style={s.iconBtn}
+            accessibilityRole="button"
+            accessibilityLabel="返回"
+          >
             <ArrowLeft size={18} color="#1c1c1e" />
           </TouchableOpacity>
-          <Text style={s.headerTitle}>轉帳</Text>
+          <Text style={s.headerTitle} accessibilityRole="header">
+            轉帳
+          </Text>
           {/* Invisible spacer — same width as the back button so the title
               stays centered, but no white-circle background (that rendered
               as a blank ghost button with no icon in it). */}
@@ -129,7 +158,11 @@ export default function TransferEntryScreen() {
         </View>
       </SafeAreaView>
 
-      <KeyboardAvoidingView style={s.flex} behavior={Platform.OS === "ios" ? "padding" : "height"}>
+      <KeyboardAvoidingView
+        style={s.flex}
+        behavior={Platform.OS === "ios" ? "padding" : "height"}
+        keyboardVerticalOffset={keyboardOffset.offset}
+      >
         <ScrollView
           style={s.flex}
           contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: 32 }}
@@ -137,7 +170,11 @@ export default function TransferEntryScreen() {
           <Text style={s.sectionLabel}>來源</Text>
           <View style={s.card}>
             <View style={s.row}>
-              <Text style={s.rowLabel}>{entry.name}</Text>
+              {/* A long name takes one line and gives way, so the amount stays
+                  on screen. */}
+              <Text style={[s.rowLabel, s.sourceName]} numberOfLines={1}>
+                {entry.name}
+              </Text>
               <Text style={s.rowValue}>{formatCurrency(entry.value)}</Text>
             </View>
           </View>
@@ -152,6 +189,7 @@ export default function TransferEntryScreen() {
                 keyboardType="numeric"
                 placeholder="0"
                 placeholderTextColor="#c7c7cc"
+                accessibilityLabel="轉帳金額"
                 style={s.input}
               />
             </View>
@@ -164,6 +202,7 @@ export default function TransferEntryScreen() {
                 keyboardType="numeric"
                 placeholder="0"
                 placeholderTextColor="#c7c7cc"
+                accessibilityLabel="手續費（選填）"
                 style={s.input}
               />
             </View>
@@ -172,6 +211,8 @@ export default function TransferEntryScreen() {
               style={s.row}
               onPress={() => setShowDatePicker(true)}
               activeOpacity={0.7}
+              accessibilityRole="button"
+              accessibilityLabel={`日期，${formatDisplayDate(date)}`}
             >
               <Text style={s.rowLabel}>日期</Text>
               <View style={s.rowRight}>
@@ -188,6 +229,7 @@ export default function TransferEntryScreen() {
                 placeholder="選填"
                 placeholderTextColor="#c7c7cc"
                 maxLength={200}
+                accessibilityLabel="備註"
                 style={s.input}
               />
             </View>
@@ -202,7 +244,9 @@ export default function TransferEntryScreen() {
             candidateGroups.map((group) => (
               <View key={group.topCategory} style={s.group}>
                 <Text style={s.groupLabel}>{group.topCategory}</Text>
-                <View style={s.card}>
+                {/* The pick was shown only by the dark row: VoiceOver now hears
+                    which one is 已選取, and the amount as 新台幣, not "$". */}
+                <View style={s.card} accessibilityRole="radiogroup">
                   {group.items.map((c, i) => {
                     const selected = toEntryId === c.id;
                     return (
@@ -212,6 +256,9 @@ export default function TransferEntryScreen() {
                           style={[s.row, selected && s.rowSelected]}
                           activeOpacity={0.7}
                           onPress={() => setToEntryId(c.id)}
+                          accessibilityRole="radio"
+                          accessibilityState={{ selected }}
+                          accessibilityLabel={`${c.name}，${c.subCategory}，${formatTWDSpoken(c.value)}`}
                         >
                           <View style={{ flex: 1 }}>
                             <Text style={[s.rowLabel, selected && s.rowLabelSelected]}>
@@ -237,11 +284,23 @@ export default function TransferEntryScreen() {
           )}
 
           {toEntry && !isNaN(amountValue) && amountValue > 0 && (
-            <Text style={s.summary}>
-              {entry.name} 轉出 {formatCurrency(amountValue + (parseInt(fee, 10) || 0))}
-              {"　→　"}
-              {toEntry.name} 收到 {formatCurrency(amountValue)}
-            </Text>
+            <>
+              <Text style={s.summary}>
+                {entry.name}
+                {isLiability(entry) ? " 負債增加 " : " 轉出 "}
+                {formatCurrency(amountValue + feeValue)}
+                {"　→　"}
+                {toEntry.name}
+                {isLiability(toEntry) ? " 負債減少 " : " 收到 "}
+                {formatCurrency(amountValue)}
+                {isLiability(toEntry) ? "（還款）" : ""}
+              </Text>
+              {overpaysDebt && (
+                <Text style={[s.summary, s.summaryWarning]}>
+                  還款金額超過「{toEntry.name}」的剩餘負債（{formatCurrency(toEntry.value)}）
+                </Text>
+              )}
+            </>
           )}
         </ScrollView>
 
@@ -250,6 +309,9 @@ export default function TransferEntryScreen() {
             onPress={handleSubmit}
             disabled={!canSubmit}
             style={[s.saveBtn, !canSubmit && s.disabledBtn]}
+            accessibilityRole="button"
+            accessibilityLabel="確認轉帳"
+            accessibilityState={{ disabled: !canSubmit }}
           >
             {submitting ? (
               <ActivityIndicator size="small" color="#fff" />
@@ -273,7 +335,6 @@ export default function TransferEntryScreen() {
 const s = StyleSheet.create({
   root: { flex: 1, backgroundColor: "#f2f2f7" },
   flex: { flex: 1 },
-  center: { alignItems: "center", justifyContent: "center" },
 
   header: {
     flexDirection: "row",
@@ -334,6 +395,7 @@ const s = StyleSheet.create({
   rowSelected: { backgroundColor: "#1c1c1e" },
   rowRight: { flexDirection: "row", alignItems: "center", gap: 6 },
   rowLabel: { fontSize: 15, color: "#1c1c1e" },
+  sourceName: { flex: 1, marginRight: 12 },
   rowLabelSelected: { color: "#ffffff" },
   rowSub: { fontSize: 12, color: "#8e8e93", marginTop: 2 },
   rowSubSelected: { color: "#c7c7cc" },
@@ -351,6 +413,7 @@ const s = StyleSheet.create({
     color: "#8e8e93",
     textAlign: "center",
   },
+  summaryWarning: { marginTop: 8, color: "#ff3b30" },
 
   footer: {
     paddingHorizontal: 16,

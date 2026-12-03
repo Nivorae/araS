@@ -197,6 +197,11 @@ function SettingCard({
  * time). It sits inside the switch row rather than under it so the card stays
  * one object: label and time read as a sentence, and the switch still owns the
  * rest of the surface.
+ *
+ * For VoiceOver the card is one "switch" element — except with a hint link: an
+ * accessible Pressable hides everything inside it, which made the time link
+ * unreachable. Then the card steps aside and the link and the Switch (carrying
+ * the label) are announced separately.
  */
 function SettingSwitchCard({
   icon: Icon,
@@ -224,6 +229,7 @@ function SettingSwitchCard({
       <Pressable
         onPress={() => onValueChange(!value)}
         disabled={disabled}
+        accessible={!onHintPress}
         accessibilityRole="switch"
         accessibilityState={{ checked: value, disabled: !!disabled }}
         style={({ pressed }) => [s.cardPress, { opacity: disabled ? 0.6 : pressed ? 0.85 : 1 }]}
@@ -250,6 +256,7 @@ function SettingSwitchCard({
           value={value}
           disabled={disabled}
           onValueChange={onValueChange}
+          accessibilityLabel={label}
           trackColor={{ false: "#c7c7cc", true: "#34C759" }}
         />
       </Pressable>
@@ -345,14 +352,26 @@ export default function SettingsScreen() {
   }
 
   function confirmDelete() {
-    Alert.alert(
-      "刪除帳號",
-      "此動作會永久刪除你的帳號與所有資料（資產、負債、交易、投資組合），且無法復原。確定要繼續嗎？",
-      [
-        { text: "取消", style: "cancel" },
-        { text: "刪除帳號", style: "destructive", onPress: runDelete },
-      ]
-    );
+    const message =
+      "此動作會永久刪除你的帳號與所有資料（資產、負債、交易、投資組合），且無法復原。確定要繼續嗎？";
+    // 訂閱是向 Apple 買的，我們取消不了：刪了帳號 Apple 照樣每期扣款，扣的是一個
+    // 已經不存在的帳號。Apple 的帳號刪除規範也要求事先告知。
+    if (isPremium) {
+      Alert.alert(
+        "刪除帳號",
+        `${message}\n\n你的 Apple 訂閱不會因刪除帳號而取消，請先到 App Store 取消訂閱。`,
+        [
+          { text: "取消", style: "cancel" },
+          { text: "管理訂閱", onPress: () => void openSubscriptionManagement() },
+          { text: "刪除帳號", style: "destructive", onPress: runDelete },
+        ]
+      );
+      return;
+    }
+    Alert.alert("刪除帳號", message, [
+      { text: "取消", style: "cancel" },
+      { text: "刪除帳號", style: "destructive", onPress: runDelete },
+    ]);
   }
 
   async function runDelete() {
@@ -360,13 +379,34 @@ export default function SettingsScreen() {
     setDeleting(true);
     try {
       await api.delete("/api/account");
-      // Data + Clerk user are gone; signing out clears the local session and the
-      // root layout redirects to the welcome screen.
-      await signOut();
     } catch (e) {
       setDeleting(false);
       const msg = e instanceof ApiError || e instanceof Error ? e.message : "請稍後再試";
       Alert.alert("刪除失敗", msg);
+      return;
+    }
+    // Data + Clerk user are gone; signing out clears the local session and the
+    // root layout redirects to the welcome screen. A failure here must not read
+    // as 「刪除失敗」 — the account IS deleted, and a retry would hit a user that
+    // no longer exists. Clerk drops the dead session on its own at the next token
+    // refresh or cold start, so just say what happened. `deleting` stays true so
+    // the button can't fire a second delete.
+    try {
+      await signOut();
+    } catch (e) {
+      console.warn("signOut after account deletion failed", e);
+      Alert.alert("帳號已刪除", "你的帳號與資料已刪除，請重新開啟 App。");
+    }
+  }
+
+  // 選單的「登出」。要等它跑完：離線或 Clerk 出錯時，沒接住的話只是一個沒人處理
+  // 的 rejection，畫面上什麼都沒發生，使用者以為按了沒反應。
+  async function handleSignOut() {
+    setMenuOpen(false);
+    try {
+      await signOut();
+    } catch {
+      Alert.alert("登出失敗", "請確認網路後再試");
     }
   }
 
@@ -387,7 +427,13 @@ export default function SettingsScreen() {
       <SafeAreaView edges={["top", "bottom"]} style={s.safe}>
         {/* Header: back on the left, bell + account avatar on the right. */}
         <View style={s.header}>
-          <Pressable onPress={() => router.back()} hitSlop={8} style={s.backBtn}>
+          <Pressable
+            onPress={() => router.back()}
+            hitSlop={8}
+            style={s.backBtn}
+            accessibilityRole="button"
+            accessibilityLabel="返回"
+          >
             <ArrowLeft size={24} color="#1c1c1e" />
           </Pressable>
           <View style={s.headerRight}>
@@ -562,12 +608,19 @@ export default function SettingsScreen() {
         animationType="fade"
         onRequestClose={() => setMenuOpen(false)}
       >
-        <Pressable style={s.backdrop} onPress={() => setMenuOpen(false)}>
-          {/* Swallows the tap so pressing inside the menu does not close it. */}
+        {/* The dismiss surface is a sibling drawn BEHIND the menu, not its
+            parent: an accessible Pressable hides everything inside it from
+            VoiceOver, and double-tap lands at its centre — below the menu — so
+            登出 was unreachable. As a sibling it also no longer needs a
+            tap-swallowing wrapper: touches on the menu never reach it. */}
+        <View style={s.backdrop} onAccessibilityEscape={() => setMenuOpen(false)}>
           <Pressable
-            style={[s.menu, { marginTop: insets.top + AVATAR_SIZE + 20 }]}
-            onPress={() => {}}
-          >
+            style={StyleSheet.absoluteFill}
+            onPress={() => setMenuOpen(false)}
+            accessibilityRole="button"
+            accessibilityLabel="關閉選單"
+          />
+          <View style={[s.menu, { marginTop: insets.top + AVATAR_SIZE + 20 }]}>
             <View style={s.menuHeader}>
               {avatar()}
               <View style={s.menuIdentity}>
@@ -582,17 +635,15 @@ export default function SettingsScreen() {
               </View>
             </View>
             <Pressable
-              onPress={() => {
-                setMenuOpen(false);
-                signOut();
-              }}
+              onPress={() => void handleSignOut()}
+              accessibilityRole="button"
               style={({ pressed }) => [s.menuAction, { opacity: pressed ? 0.6 : 1 }]}
             >
               <LogOut size={18} color="#1c1c1e" />
               <Text style={s.menuActionLabel}>登出</Text>
             </Pressable>
-          </Pressable>
-        </Pressable>
+          </View>
+        </View>
       </Modal>
 
       {/* 提醒時間。日期固定每月 1 號，所以只選時分。 */}

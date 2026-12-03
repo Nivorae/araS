@@ -5,15 +5,23 @@ import { SEED_IDS } from "../../../mobile/lib/demo/seed";
 
 const NOW = new Date("2026-09-30T04:00:00.000Z");
 
-function expectDemoError(fn: () => unknown, status: number) {
+function expectDemoError(fn: () => unknown, status: number, code?: string): DemoError {
   try {
     fn();
   } catch (e) {
     expect(e).toBeInstanceOf(DemoError);
     expect((e as DemoError).status).toBe(status);
-    return;
+    if (code !== undefined) expect((e as DemoError).code).toBe(code);
+    return e as DemoError;
   }
   throw new Error("expected a DemoError");
+}
+
+/** Newest-first history: every balance is the older row's balance plus its own delta. */
+function expectChained(rows: { balance: number; delta: number }[]) {
+  for (let i = 0; i < rows.length - 1; i++) {
+    expect(rows[i]!.balance).toBe(rows[i + 1]!.balance + rows[i]!.delta);
+  }
 }
 
 describe("DemoEngine entries", () => {
@@ -25,6 +33,8 @@ describe("DemoEngine entries", () => {
     engine = new DemoEngine(NOW);
   });
   afterEach(() => vi.useRealTimers());
+
+  const valueOf = (id: string) => engine.listEntries().find((e) => e.id === id)!.value;
 
   it("lists seed entries newest first with units summed from history", () => {
     const entries = engine.listEntries();
@@ -76,6 +86,51 @@ describe("DemoEngine entries", () => {
     expect(rows[0]).toMatchObject({ delta: 5000, balance: 40000, note: "領錢" });
   });
 
+  it("accepts a zero value and logs the whole balance leaving", () => {
+    expect(engine.updateEntry(SEED_IDS.cash, { value: 0 }).value).toBe(0);
+    expect(engine.entryHistory(SEED_IDS.cash)[0]).toMatchObject({ delta: -35000, balance: 0 });
+  });
+
+  it("applies an added record's delta to the balance it holds", () => {
+    const updated = engine.updateEntry(SEED_IDS.cash, { delta: -5000, note: "繳費" });
+    expect(updated.value).toBe(30000);
+    expect(updated).not.toHaveProperty("delta");
+    expect(engine.entryHistory(SEED_IDS.cash)[0]).toMatchObject({
+      delta: -5000,
+      balance: 30000,
+      note: "繳費",
+    });
+  });
+
+  it("refuses a record that would take a balance below 0, like the server", () => {
+    const spend = expectDemoError(
+      () => engine.updateEntry(SEED_IDS.cash, { delta: -35001 }),
+      400,
+      "INSUFFICIENT_BALANCE"
+    );
+    expect(spend.message).toBe("支出金額超過目前餘額");
+    const repay = expectDemoError(
+      () => engine.updateEntry(SEED_IDS.card, { delta: -28001 }),
+      400,
+      "INSUFFICIENT_BALANCE"
+    );
+    expect(repay.message).toBe("還款金額超過目前負債");
+    expect(valueOf(SEED_IDS.cash)).toBe(35000);
+    expect(valueOf(SEED_IDS.card)).toBe(28000);
+  });
+
+  it("places a back-dated value update in order and keeps the newest balance equal to the value", () => {
+    const updated = engine.updateEntry(SEED_IDS.cash, { value: 40000, createdAt: "2026-08-01" });
+    expect(updated.value).toBe(40000);
+
+    const rows = engine.entryHistory(SEED_IDS.cash);
+    expect(rows[0]!.balance).toBe(40000);
+    const added = rows.findIndex((r) => r.createdAt === "2026-08-01T00:00:00.000Z");
+    expect(added).toBeGreaterThan(0);
+    expect(rows[added]!.delta).toBe(5000);
+    expectChained(rows);
+  });
+
   it("keeps includeInChart changes off the history", () => {
     const before = engine.entryHistory(SEED_IDS.card).length;
     expect(engine.updateEntry(SEED_IDS.card, { includeInChart: false }).includeInChart).toBe(false);
@@ -114,6 +169,22 @@ describe("DemoEngine entries", () => {
       balance: newest.balance,
     });
     expect(engine.listEntries().find((e) => e.id === SEED_IDS.cash)!.value).toBe(35000);
+  });
+
+  it("re-derives every balance when a row is re-dated into the past", () => {
+    const newest = engine.entryHistory(SEED_IDS.cash)[0]!;
+    engine.updateHistory(SEED_IDS.cash, newest.id, { createdAt: "2025-10-01" });
+
+    const rows = engine.entryHistory(SEED_IDS.cash);
+    expect(rows[0]!.id).not.toBe(newest.id);
+    expect(rows[0]!.balance).toBe(35000);
+    expect(valueOf(SEED_IDS.cash)).toBe(35000);
+    // Seed: 20000 a year ago, then +1250 a month. The moved +1250 now follows the opening row.
+    expect(rows.find((r) => r.id === newest.id)).toMatchObject({
+      createdAt: "2025-10-01T00:00:00.000Z",
+      balance: 21250,
+    });
+    expectChained(rows);
   });
 
   it("removes a middle history row and re-derives the entry value", () => {
@@ -173,14 +244,82 @@ describe("DemoEngine entries", () => {
     });
 
     it("rejects an overdraft and leaves both balances alone", () => {
-      expectDemoError(
+      const error = expectDemoError(
         () =>
           engine.transfer({ fromEntryId: SEED_IDS.cash, toEntryId: SEED_IDS.debit, amount: 35001 }),
-        400
+        400,
+        "INSUFFICIENT_BALANCE"
       );
+      expect(error.message).toBe("來源項目餘額不足");
       const entries = engine.listEntries();
       expect(entries.find((e) => e.id === SEED_IDS.cash)!.value).toBe(35000);
       expect(entries.find((e) => e.id === SEED_IDS.debit)!.value).toBe(480000);
+    });
+
+    it("repays a liability target: the debt goes down and the fee stays on the source", () => {
+      const result = engine.transfer({
+        fromEntryId: SEED_IDS.debit,
+        toEntryId: SEED_IDS.card,
+        amount: 8000,
+        fee: 10,
+      });
+      expect(result.from.value).toBe(480000 - 8010);
+      expect(result.to.value).toBe(20000);
+      expect(engine.entryHistory(SEED_IDS.card)[0]).toMatchObject({
+        delta: -8000,
+        balance: 20000,
+        note: "轉帳自「國泰世華 薪轉戶」",
+      });
+    });
+
+    it("pays a debt off exactly, and rejects overpaying it without writing anything", () => {
+      const rows = engine.entryHistory(SEED_IDS.card).length;
+      const error = expectDemoError(
+        () =>
+          engine.transfer({ fromEntryId: SEED_IDS.debit, toEntryId: SEED_IDS.card, amount: 28001 }),
+        400,
+        "INVALID_TRANSFER"
+      );
+      expect(error.message).toBe("還款金額超過「信用卡未繳」的剩餘負債");
+      expect(valueOf(SEED_IDS.card)).toBe(28000);
+      expect(valueOf(SEED_IDS.debit)).toBe(480000);
+      expect(engine.entryHistory(SEED_IDS.card)).toHaveLength(rows);
+
+      engine.transfer({ fromEntryId: SEED_IDS.debit, toEntryId: SEED_IDS.card, amount: 28000 });
+      expect(valueOf(SEED_IDS.card)).toBe(0);
+    });
+
+    it("treats a liability source as a cash advance: the debt grows by amount + fee, unchecked", () => {
+      const result = engine.transfer({
+        fromEntryId: SEED_IDS.card,
+        toEntryId: SEED_IDS.cash,
+        amount: 50000,
+        fee: 100,
+      });
+      expect(result.from.value).toBe(28000 + 50100);
+      expect(result.to.value).toBe(85000);
+      expect(engine.entryHistory(SEED_IDS.card)[0]).toMatchObject({ delta: 50100, balance: 78100 });
+    });
+
+    it("places a back-dated transfer in order on both sides", () => {
+      engine.transfer({
+        fromEntryId: SEED_IDS.debit,
+        toEntryId: SEED_IDS.cash,
+        amount: 1000,
+        createdAt: "2026-08-01",
+      });
+      for (const [id, value, delta] of [
+        [SEED_IDS.cash, 36000, 1000],
+        [SEED_IDS.debit, 479000, -1000],
+      ] as const) {
+        const rows = engine.entryHistory(id);
+        expect(valueOf(id)).toBe(value);
+        expect(rows[0]!.balance).toBe(value);
+        const moved = rows.findIndex((r) => r.createdAt === "2026-08-01T00:00:00.000Z");
+        expect(moved).toBeGreaterThan(0);
+        expect(rows[moved]!.delta).toBe(delta);
+        expectChained(rows);
+      }
     });
 
     it("rejects the same entry on both sides, and categories outside the transfer set", () => {
@@ -190,7 +329,8 @@ describe("DemoEngine entries", () => {
       );
       expectDemoError(
         () => engine.transfer({ fromEntryId: SEED_IDS.cash, toEntryId: SEED_IDS.tw, amount: 1 }),
-        400
+        400,
+        "INVALID_TRANSFER"
       );
       expectDemoError(
         () => engine.transfer({ fromEntryId: "nope", toEntryId: SEED_IDS.cash, amount: 1 }),
@@ -297,20 +437,40 @@ describe("DemoEngine entries", () => {
       expect(engine.entryHistory(entry.id)).toMatchObject([{ delta: 600000, balance: 600000 }]);
     });
 
-    it("renames the entry and logs a balance adjustment when the total changes", () => {
+    it("renames the entry and logs a balance adjustment when the balance changes", () => {
       const loanId = engine.listEntries().find((e) => e.id === SEED_IDS.loan)!.loan!.id;
       const result = engine.updateLoan(loanId, {
         loanName: "房貸",
-        totalAmount: 7400000,
+        balance: 7400000,
         annualInterestRate: 2.3,
       });
       expect(result.annualInterestRate).toBe(2.3);
+      // The original principal is not the balance; it stays as created.
+      expect(result.totalAmount).toBe(8000000);
       expect(result.entry).toMatchObject({ name: "房貸", value: 7400000 });
       expect(engine.entryHistory(SEED_IDS.loan)[0]).toMatchObject({
         delta: -50000,
         balance: 7400000,
         note: "手動調整餘額",
       });
+
+      expect(engine.updateLoan(loanId, { balance: 0 }).entry.value).toBe(0);
+    });
+
+    it("ignores a legacy totalAmount that echoes the stored amount, but applies a changed one", () => {
+      const loanId = engine.listEntries().find((e) => e.id === SEED_IDS.loan)!.loan!.id;
+      const rows = engine.entryHistory(SEED_IDS.loan).length;
+
+      // An old form re-sends the creation amount untouched: no reset to the principal.
+      expect(engine.updateLoan(loanId, { totalAmount: 8000000 }).entry.value).toBe(7450000);
+      expect(engine.entryHistory(SEED_IDS.loan)).toHaveLength(rows);
+
+      const edited = engine.updateLoan(loanId, { totalAmount: 7400000 });
+      expect(edited).toMatchObject({ totalAmount: 7400000, entry: { value: 7400000 } });
+
+      // A repayment later, the old form's next untouched echo leaves it alone too.
+      engine.transfer({ fromEntryId: SEED_IDS.debit, toEntryId: SEED_IDS.loan, amount: 20000 });
+      expect(engine.updateLoan(loanId, { totalAmount: 7400000 }).entry.value).toBe(7380000);
     });
 
     it("404s on an unknown loan", () => {

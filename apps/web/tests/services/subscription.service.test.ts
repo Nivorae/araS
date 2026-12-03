@@ -202,6 +202,52 @@ describe("SubscriptionService.upsertFromNotification", () => {
     expect(prisma.subscription.update).not.toHaveBeenCalled();
     expect(prisma.subscription.create).not.toHaveBeenCalled();
   });
+
+  it("keeps a grace period open until the renewal info's grace end, not the lapsed expiry", async () => {
+    const graceEnd = Date.now() + 1000 * 60 * 60 * 24 * 16;
+
+    await subscriptionService.upsertFromNotification(
+      notification(NotificationTypeV2.DID_FAIL_TO_RENEW, Subtype.GRACE_PERIOD),
+      { ...BASE_TRANSACTION, expiresDate: Date.now() - 1000 },
+      { gracePeriodExpiresDate: graceEnd }
+    );
+
+    expect(written()).toMatchObject({ status: "grace_period", expiresAt: new Date(graceEnd) });
+  });
+
+  describe("a Sandbox purchase on an account with a Production subscription", () => {
+    const sandbox = (): ResponseBodyV2DecodedPayload => ({
+      ...notification(NotificationTypeV2.SUBSCRIBED),
+      data: { environment: "Sandbox" },
+    });
+    const productionRow = (expiresAt: Date) =>
+      ({
+        id: "sub_prod",
+        lastSignedAt: new Date(SIGNED_AT - 1000),
+        environment: "Production",
+        status: "active",
+        expiresAt,
+      }) as Row;
+
+    it("doesn't replace a live one, so a TestFlight purchase can't end real premium", async () => {
+      byToken = productionRow(new Date(Date.now() + 1000 * 60 * 60 * 24 * 10));
+
+      await subscriptionService.upsertFromNotification(sandbox(), BASE_TRANSACTION);
+
+      expect(prisma.subscription.update).not.toHaveBeenCalled();
+      expect(prisma.subscription.create).not.toHaveBeenCalled();
+    });
+
+    it("replaces one that has already lapsed", async () => {
+      byToken = productionRow(new Date(Date.now() - 1000));
+
+      await subscriptionService.upsertFromNotification(sandbox(), BASE_TRANSACTION);
+
+      expect(prisma.subscription.update).toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ environment: "Sandbox" }) })
+      );
+    });
+  });
 });
 
 describe("SubscriptionService.setDevStatus", () => {

@@ -7,8 +7,13 @@ vi.mock("@/services/crypto-list.service", () => ({
 import { fetchCryptoList } from "@/services/crypto-list.service";
 import { QuotesService, normalizeQuoteCurrency } from "../../services/quotes.service";
 
+// fetchWithTimeout reads content-length before handing the response over.
+function jsonResponse(body: unknown, ok = true, status = ok ? 200 : 500) {
+  return { ok, status, headers: new Headers(), json: async () => body } as Response;
+}
+
 function yahooResponse(ok: boolean, body?: unknown, status = ok ? 200 : 500) {
-  return { ok, status, json: async () => body } as Response;
+  return jsonResponse(body, ok, status);
 }
 
 describe("QuotesService.fetchQuote", () => {
@@ -66,13 +71,40 @@ describe("QuotesService.fetchQuote", () => {
     fetchMock
       .mockResolvedValueOnce(yahooResponse(false)) // Yahoo attempt
       .mockResolvedValueOnce(yahooResponse(false)) // Yahoo retry
-      .mockResolvedValueOnce({ ok: true, json: async () => ({ c: 250 }) } as Response);
+      .mockResolvedValueOnce(jsonResponse({ c: 250 }));
 
     const quote = await new QuotesService().fetchQuote("AAPL");
 
     expect(quote).toEqual({ symbol: "AAPL", price: 250, currency: "USD" });
-    const [finnhubUrl] = fetchMock.mock.calls[2] as [string];
+    const [finnhubUrl, init] = fetchMock.mock.calls[2] as [string, RequestInit];
     expect(finnhubUrl).toContain("finnhub.io");
+    expect(finnhubUrl).not.toContain("test-key");
+    expect(init.headers).toMatchObject({ "X-Finnhub-Token": "test-key" });
+  });
+
+  it.each(["7203.T", "VOD.L", "00933B.TWO", "^TWII", "USDTWD=X"])(
+    "never asks Finnhub, which only knows US prices, for %s",
+    async (symbol) => {
+      process.env.FINNHUB_API_KEY = "test-key";
+      fetchMock.mockResolvedValue(yahooResponse(false));
+
+      await expect(new QuotesService().fetchQuote(symbol)).rejects.toThrow("Yahoo Finance");
+      expect(fetchMock.mock.calls.some(([url]) => String(url).includes("finnhub.io"))).toBe(false);
+    }
+  );
+
+  it("still asks Finnhub for a US share class like BRK-B", async () => {
+    process.env.FINNHUB_API_KEY = "test-key";
+    fetchMock
+      .mockResolvedValueOnce(yahooResponse(false))
+      .mockResolvedValueOnce(yahooResponse(false))
+      .mockResolvedValueOnce(jsonResponse({ c: 470 }));
+
+    expect(await new QuotesService().fetchQuote("BRK-B")).toEqual({
+      symbol: "BRK-B",
+      price: 470,
+      currency: "USD",
+    });
   });
 
   it("falls back to CoinGecko for a crypto symbol when Yahoo fails", async () => {
@@ -80,10 +112,7 @@ describe("QuotesService.fetchQuote", () => {
     fetchMock
       .mockResolvedValueOnce(yahooResponse(false)) // Yahoo attempt
       .mockResolvedValueOnce(yahooResponse(false)) // Yahoo retry
-      .mockResolvedValueOnce({
-        ok: true,
-        json: async () => ({ bitcoin: { usd: 60000 } }),
-      } as Response);
+      .mockResolvedValueOnce(jsonResponse({ bitcoin: { usd: 60000 } }));
 
     const quote = await new QuotesService().fetchQuote("BTC-USD");
 

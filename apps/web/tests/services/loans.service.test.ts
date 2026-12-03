@@ -40,7 +40,6 @@ vi.mock("@repo/shared", async () => {
 });
 
 import { FREE_ENTRY_LIMIT } from "@repo/shared";
-import { prisma } from "@/lib/prisma";
 import { entitlementsService } from "@/services/entitlements.service";
 import { EntryLimitError } from "../../services/entries.service";
 import { loansService } from "../../services/loans.service";
@@ -147,64 +146,4 @@ describe("LoansService.create", () => {
   });
 });
 
-describe("LoansService.update", () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    vi.mocked(prisma.loan.findFirst).mockResolvedValue(MOCK_LOAN as never);
-    txMock.loan.update.mockResolvedValue({
-      ...MOCK_LOAN,
-      entry: {
-        id: "entry-1",
-        name: "花蓮房貸",
-        topCategory: "負債",
-        subCategory: "貸款",
-        stockCode: null,
-        value: { toNumber: () => 6000000 },
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      },
-    });
-  });
-
-  it("persists includeInChart on the entry when provided", async () => {
-    await loansService.update("loan-1", { includeInChart: false }, "user-1");
-
-    expect(txMock.entry.update).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: { id: "entry-1" },
-        data: expect.objectContaining({ includeInChart: false }),
-      })
-    );
-  });
-
-  it("does not touch entry.update when includeInChart is omitted and nothing else changed", async () => {
-    await loansService.update("loan-1", { annualInterestRate: 2.5 }, "user-1");
-
-    expect(txMock.entry.update).not.toHaveBeenCalled();
-  });
-});
-
-describe("LoansService.updateRate", () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    vi.mocked(prisma.loan.findFirst).mockResolvedValue(MOCK_LOAN as never);
-    vi.mocked(prisma.loan.update).mockResolvedValue(MOCK_LOAN as never);
-  });
-
-  it("does not overwrite entry.value when updating the interest rate", async () => {
-    await loansService.updateRate("loan-1", { annualInterestRate: 2.5 }, "user-1");
-
-    expect(vi.mocked(prisma.entry.update)).not.toHaveBeenCalled();
-  });
-
-  it("updates the loan annualInterestRate", async () => {
-    await loansService.updateRate("loan-1", { annualInterestRate: 2.5 }, "user-1");
-
-    expect(vi.mocked(prisma.loan.update)).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: { id: "loan-1" },
-        data: { annualInterestRate: 2.5 },
-      })
-    );
-  });
-});
+// LoansService.update is covered behaviourally in history-ledger.test.ts.

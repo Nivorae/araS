@@ -7,12 +7,30 @@ import {
 } from "../constants/insurance";
 import {
   MAX_CODE_LENGTH,
+  MAX_AMOUNT,
   MAX_DATE_LENGTH,
   MAX_LABEL_LENGTH,
+  MAX_LOAN_TERM_MONTHS,
   MAX_NAME_LENGTH,
   MAX_NOTE_LENGTH,
   MAX_RECURRENCE_BACKDATE_DAYS,
 } from "../constants/limits";
+
+// Write-schema building blocks. zod 3's z.number() accepts Infinity (JSON
+// 1e999) and any magnitude, and z.string() any text, so a bad amount or date
+// used to pass validation and fail in Prisma: a 500 plus a Sentry event
+// instead of a 400 the client can act on.
+const amount = () => z.number().finite().min(-MAX_AMOUNT).max(MAX_AMOUNT);
+// The services read "" as "not given" for optional dates, so only a
+// non-empty string has to parse.
+const isDateOrEmpty = (s: string) => s === "" || !Number.isNaN(Date.parse(s));
+const dateString = () => z.string().max(MAX_DATE_LENGTH).refine(isDateOrEmpty, "日期格式不正確");
+const requiredDate = (message: string) =>
+  z.string().min(1, message).max(MAX_DATE_LENGTH).refine(isDateOrEmpty, "日期格式不正確");
+const loanTerm = () =>
+  z.number().int().positive("期數必須大於 0").max(MAX_LOAN_TERM_MONTHS, "期數最多 600 期");
+const gracePeriod = () => z.number().int().min(0).max(MAX_LOAN_TERM_MONTHS);
+export const LOAN_GRACE_MESSAGE = "寬限期必須短於貸款期數";
 
 // EntryHistory
 export const EntryHistorySchema = z.object({
@@ -50,31 +68,40 @@ export const LoanSchema = z.object({
 });
 export type Loan = z.infer<typeof LoanSchema>;
 
-export const CreateLoanSchema = z.object({
-  loanName: z.string().min(1, "貸款名稱為必填").max(MAX_NAME_LENGTH),
-  category: z.string().min(1, "類別為必填").max(MAX_LABEL_LENGTH),
-  totalAmount: z.number().positive("金額必須大於 0"),
-  annualInterestRate: z.number().min(0).max(100),
-  termMonths: z.number().int().positive("期數必須大於 0"),
-  startDate: z.string().max(MAX_DATE_LENGTH),
-  gracePeriodMonths: z.number().int().min(0).default(0),
-  repaymentType: RepaymentTypeSchema,
-  includeInChart: z.boolean().optional(),
-});
+export const CreateLoanSchema = z
+  .object({
+    loanName: z.string().min(1, "貸款名稱為必填").max(MAX_NAME_LENGTH),
+    category: z.string().min(1, "類別為必填").max(MAX_LABEL_LENGTH),
+    totalAmount: amount().positive("金額必須大於 0"),
+    annualInterestRate: z.number().min(0).max(100),
+    termMonths: loanTerm(),
+    startDate: requiredDate("撥款日期為必填"),
+    gracePeriodMonths: gracePeriod().default(0),
+    repaymentType: RepaymentTypeSchema,
+    includeInChart: z.boolean().optional(),
+  })
+  // The schedule divides by (termMonths − gracePeriodMonths).
+  .refine((l) => l.gracePeriodMonths < l.termMonths, {
+    message: LOAN_GRACE_MESSAGE,
+    path: ["gracePeriodMonths"],
+  });
 export type CreateLoan = z.infer<typeof CreateLoanSchema>;
-
-export const UpdateLoanRateSchema = z.object({
-  annualInterestRate: z.number().min(0).max(100),
-});
-export type UpdateLoanRate = z.infer<typeof UpdateLoanRateSchema>;
 
 export const UpdateLoanSchema = z.object({
   loanName: z.string().min(1).max(MAX_NAME_LENGTH).optional(),
-  totalAmount: z.number().positive().optional(),
+  // The loan's current outstanding balance. Clients send it only when the
+  // user changed it, so a stale cached value can't overwrite newer records.
+  balance: amount().nonnegative().optional(),
+  // Legacy: older App builds pre-fill the edit form with the amount stored at
+  // creation and always send it back. The server treats it as a balance edit
+  // only when it differs from that stored amount.
+  totalAmount: amount().positive().optional(),
   annualInterestRate: z.number().min(0).max(100).optional(),
-  termMonths: z.number().int().positive().optional(),
-  startDate: z.string().max(MAX_DATE_LENGTH).optional(),
-  gracePeriodMonths: z.number().int().min(0).optional(),
+  // The route checks term vs. grace against the stored loan, since an edit
+  // may send only one of them.
+  termMonths: loanTerm().optional(),
+  startDate: dateString().optional(),
+  gracePeriodMonths: gracePeriod().optional(),
   repaymentType: RepaymentTypeSchema.optional(),
   includeInChart: z.boolean().optional(),
 });
@@ -119,18 +146,32 @@ export const CreateEntrySchema = z.object({
   subCategory: z.string().min(1, "子類別為必填").max(MAX_LABEL_LENGTH),
   stockCode: z.string().max(MAX_CODE_LENGTH).optional(),
   bankCode: z.string().max(MAX_CODE_LENGTH).optional(),
-  units: z.number().optional(),
+  units: amount().optional(),
   // Per-share price for this purchase — stored on the resulting EntryHistory
   // row alongside `units`/`value`, not derived from them.
-  pricePerShare: z.number().positive().optional(),
+  pricePerShare: amount().positive().optional(),
   note: z.string().max(MAX_NOTE_LENGTH).optional(),
-  value: z.number().positive("金額必須大於 0"),
+  value: amount().positive("金額必須大於 0"),
   includeInChart: z.boolean().optional(),
-  createdAt: z.string().max(MAX_DATE_LENGTH).optional(),
+  createdAt: dateString().optional(),
 });
 export type CreateEntry = z.infer<typeof CreateEntrySchema>;
 
-export const UpdateEntrySchema = CreateEntrySchema.partial();
+export const UpdateEntrySchema = CreateEntrySchema.partial()
+  .extend({
+    // A balance can legitimately reach 0 — an emptied wallet, a sold-out holding,
+    // a paid-off card. Only creating an entry needs a positive amount.
+    value: amount().nonnegative("金額不能為負數").optional(),
+    // Add-record: the change to apply to the balance the server holds. A new
+    // total (`value`) is computed from the client's cached balance, and when
+    // another device recorded something since, it silently overwrites that.
+    // `value` stays accepted for app builds that predate `delta`.
+    delta: amount().optional(),
+  })
+  .refine((d) => d.value === undefined || d.delta === undefined, {
+    message: "不能同時指定金額與變動金額",
+    path: ["delta"],
+  });
 export type UpdateEntry = z.infer<typeof UpdateEntrySchema>;
 
 // Transfer — moves a balance between two entries (流動資金/負債/應收款 only),
@@ -140,10 +181,10 @@ export const TransferEntrySchema = z
   .object({
     fromEntryId: z.string().min(1),
     toEntryId: z.string().min(1),
-    amount: z.number().positive("金額必須大於 0"),
-    fee: z.number().nonnegative("手續費不能為負數").optional(),
+    amount: amount().positive("金額必須大於 0"),
+    fee: amount().nonnegative("手續費不能為負數").optional(),
     note: z.string().max(MAX_NOTE_LENGTH).optional(),
-    createdAt: z.string().max(MAX_DATE_LENGTH).optional(),
+    createdAt: dateString().optional(),
   })
   .refine((data) => data.fromEntryId !== data.toEntryId, {
     message: "來源與目標項目不能相同",
@@ -158,10 +199,10 @@ export type TransferResult = { from: Entry; to: Entry };
 
 export const UpdateEntryHistorySchema = z.object({
   note: z.string().max(MAX_NOTE_LENGTH).nullable().optional(),
-  createdAt: z.string().max(MAX_DATE_LENGTH).optional(),
-  delta: z.number().optional(),
-  units: z.number().nullable().optional(),
-  pricePerShare: z.number().nullable().optional(),
+  createdAt: dateString().optional(),
+  delta: amount().optional(),
+  units: amount().nullable().optional(),
+  pricePerShare: amount().nullable().optional(),
 });
 export type UpdateEntryHistory = z.infer<typeof UpdateEntryHistorySchema>;
 
@@ -198,11 +239,11 @@ export type Transaction = z.infer<typeof TransactionSchema>;
 
 export const CreateTransactionSchema = z.object({
   type: TransactionTypeSchema,
-  amount: z.number().positive("金額必須大於 0"),
+  amount: amount().positive("金額必須大於 0"),
   category: z.string().min(1, "類別為必填").max(MAX_LABEL_LENGTH),
   source: TransactionSourceSchema,
   note: z.string().max(MAX_NOTE_LENGTH).optional(),
-  date: z.string().max(MAX_DATE_LENGTH),
+  date: requiredDate("日期為必填"),
 });
 export type CreateTransaction = z.infer<typeof CreateTransactionSchema>;
 
@@ -221,8 +262,8 @@ export type PortfolioItem = z.infer<typeof PortfolioItemSchema>;
 export const CreatePortfolioItemSchema = z.object({
   symbol: z.string().min(1, "代號為必填").max(MAX_CODE_LENGTH),
   name: z.string().min(1, "名稱為必填").max(MAX_NAME_LENGTH),
-  avgCost: z.number().positive("成本必須大於 0"),
-  shares: z.number().positive("股數必須大於 0"),
+  avgCost: amount().positive("成本必須大於 0"),
+  shares: amount().positive("股數必須大於 0"),
 });
 export type CreatePortfolioItem = z.infer<typeof CreatePortfolioItemSchema>;
 
@@ -280,7 +321,7 @@ const recurrenceDate = z
 const RecurrenceFieldsSchema = z.object({
   entryId: z.string().min(1),
   type: TransactionTypeSchema,
-  amount: z.number().positive("金額必須大於 0"),
+  amount: amount().positive("金額必須大於 0"),
   category: z.string().min(1, "類別為必填").max(MAX_LABEL_LENGTH),
   source: TransactionSourceSchema.default("daily"),
   note: z.string().max(MAX_NOTE_LENGTH).optional(),
@@ -333,7 +374,7 @@ export type NetWorthHistory = z.infer<typeof NetWorthHistorySchema>;
 export const CoverageItemSchema = z.object({
   key: z.string().min(1).max(MAX_LABEL_LENGTH),
   label: z.string().min(1).max(MAX_LABEL_LENGTH),
-  value: z.number(),
+  value: amount(),
 });
 export type CoverageItem = z.infer<typeof CoverageItemSchema>;
 
@@ -384,10 +425,10 @@ export const CreateInsuranceSchema = z
     insuranceType: InsuranceTypeSchema,
     policyName: z.string().max(MAX_NAME_LENGTH).optional(),
     policyNumber: z.string().max(MAX_CODE_LENGTH).optional(),
-    startDate: z.string().max(MAX_DATE_LENGTH).optional(),
-    paymentTermYears: z.number().int().positive().optional(),
+    startDate: dateString().optional(),
+    paymentTermYears: z.number().int().positive().max(100).optional(),
     coveragePeriod: z.string().max(MAX_LABEL_LENGTH).optional(),
-    annualPremium: z.number().nonnegative().optional(),
+    annualPremium: amount().nonnegative().optional(),
     coverage: coverageArray,
   })
   .superRefine((data, ctx) => {
@@ -407,10 +448,10 @@ export const UpdateInsuranceSchema = z.object({
   insuranceType: InsuranceTypeSchema.optional(),
   policyName: z.string().max(MAX_NAME_LENGTH).nullable().optional(),
   policyNumber: z.string().max(MAX_CODE_LENGTH).nullable().optional(),
-  startDate: z.string().max(MAX_DATE_LENGTH).nullable().optional(),
-  paymentTermYears: z.number().int().positive().nullable().optional(),
+  startDate: dateString().nullable().optional(),
+  paymentTermYears: z.number().int().positive().max(100).nullable().optional(),
   coveragePeriod: z.string().max(MAX_LABEL_LENGTH).nullable().optional(),
-  annualPremium: z.number().nonnegative().nullable().optional(),
+  annualPremium: amount().nonnegative().nullable().optional(),
   coverage: coverageArray,
 });
 export type UpdateInsurance = z.infer<typeof UpdateInsuranceSchema>;
@@ -436,10 +477,10 @@ export type Insurance = z.infer<typeof InsuranceSchema>;
 // Dividend — 股票股息紀錄（Premium）。amount 一律 TWD，見設計文件「幣別處理」。
 export const CreateDividendSchema = z.object({
   entryId: z.string().min(1),
-  payDate: z.string().min(1).max(MAX_DATE_LENGTH),
-  amount: z.number().positive(),
-  perShare: z.number().positive().optional(),
-  shares: z.number().positive().optional(),
+  payDate: requiredDate("發放日為必填"),
+  amount: amount().positive(),
+  perShare: amount().positive().optional(),
+  shares: amount().positive().optional(),
   note: z.string().max(MAX_NOTE_LENGTH).optional(),
   // 未指定即不記錄現金流：不會對任何流動資金 Entry 產生 history。
   bankEntryId: z.string().min(1).optional(),
@@ -449,8 +490,8 @@ export const CreateDividendSchema = z.object({
 export type CreateDividend = z.infer<typeof CreateDividendSchema>;
 
 export const UpdateDividendSchema = z.object({
-  payDate: z.string().min(1).max(MAX_DATE_LENGTH).optional(),
-  amount: z.number().positive().optional(),
+  payDate: requiredDate("發放日為必填").optional(),
+  amount: amount().positive().optional(),
   note: z.string().max(MAX_NOTE_LENGTH).nullable().optional(),
   // null 表示「清掉入帳帳戶」，undefined 表示「不動」。
   bankEntryId: z.string().min(1).nullable().optional(),
@@ -458,8 +499,8 @@ export const UpdateDividendSchema = z.object({
 export type UpdateDividend = z.infer<typeof UpdateDividendSchema>;
 
 export const ReinvestDividendSchema = z.object({
-  amount: z.number().positive(),
-  price: z.number().positive(),
+  amount: amount().positive(),
+  price: amount().positive(),
 });
 export type ReinvestDividend = z.infer<typeof ReinvestDividendSchema>;
 

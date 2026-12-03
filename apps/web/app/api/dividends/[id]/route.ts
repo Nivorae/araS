@@ -4,6 +4,7 @@ import { UpdateDividendSchema } from "@repo/shared";
 import { dividendsService } from "@/services/dividends.service";
 import { mapDividendError } from "@/lib/dividend-error";
 import { ok, err } from "@/lib/api-response";
+import { readJson } from "@/lib/read-json";
 import { logSecurityEvent } from "@/lib/security-log";
 
 type Ctx = { params: Promise<{ id: string }> };
@@ -19,7 +20,7 @@ export async function PATCH(req: NextRequest, { params }: Ctx) {
       return err("UNAUTHORIZED", "Authentication required", 401);
     }
     const { id } = await params;
-    const data = UpdateDividendSchema.parse(await req.json());
+    const data = UpdateDividendSchema.parse(await readJson(req));
     return ok(await dividendsService.update(id, data, userId));
   } catch (e) {
     return mapDividendError(e, { userId, resource: "/api/dividends/[id]" });

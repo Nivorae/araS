@@ -43,7 +43,10 @@ export function BottomSheet({
   visible: boolean;
   onClose: () => void;
   sheetStyle?: StyleProp<ViewStyle>;
-  /** false：點黑底不關閉（例如內容很長、怕跟捲動搶手勢的面板）。 */
+  /**
+   * false：點黑底不關閉（例如內容很長、怕跟捲動搶手勢的面板）。
+   * Either way, a backdrop tap while the keyboard is up only hides the keyboard.
+   */
   dismissOnBackdrop?: boolean;
   /**
    * 面板完全消失（原生 Modal 也收掉）之後才呼叫。要從這個面板裡接著開另一個
@@ -113,14 +116,35 @@ export function BottomSheet({
       onRequestClose={onClose}
       onDismiss={notifyClosed}
     >
-      <Animated.View style={[StyleSheet.absoluteFill, s.backdrop, { opacity: progress }]}>
-        {dismissOnBackdrop && <Pressable style={StyleSheet.absoluteFill} onPress={onClose} />}
+      {/* onAccessibilityEscape：VoiceOver 的雙指 Z 手勢關閉面板 —— 沒有「取消」鈕的
+          面板，這是 VoiceOver 使用者唯一的關法。焦點在黑底或面板裡都要接得到。 */}
+      <Animated.View
+        style={[StyleSheet.absoluteFill, s.backdrop, { opacity: progress }]}
+        onAccessibilityEscape={onClose}
+      >
+        {/* The decimal pad has no return key, so tapping outside is how people
+            hide it. With the keyboard up, that tap only hides the keyboard —
+            closing the sheet on it threw away whatever had been typed. When the
+            backdrop can't close the sheet, VoiceOver doesn't offer it as 關閉. */}
+        <Pressable
+          style={StyleSheet.absoluteFill}
+          onPress={() => {
+            if (Keyboard.isVisible()) Keyboard.dismiss();
+            else if (dismissOnBackdrop) onClose();
+          }}
+          accessible={dismissOnBackdrop}
+          accessibilityElementsHidden={!dismissOnBackdrop}
+          importantForAccessibility={dismissOnBackdrop ? "auto" : "no-hide-descendants"}
+          accessibilityRole="button"
+          accessibilityLabel="關閉"
+        />
       </Animated.View>
       {/* box-none：空白處的點擊穿過去落到黑底上（點背景關閉）。 */}
       <KeyboardAvoidingView
         style={s.avoider}
         behavior={Platform.OS === "ios" ? "padding" : undefined}
         pointerEvents="box-none"
+        onAccessibilityEscape={onClose}
       >
         {/* 外層負責滑動，sheetStyle 放在內層：iPad 的置中寬度（width +
             alignSelf）要在一般排版的子元素上才會生效。 */}

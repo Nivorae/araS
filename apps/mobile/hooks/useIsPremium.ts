@@ -8,7 +8,14 @@ import {
   type ReactNode,
 } from "react";
 import { createElement } from "react";
+import { AppState } from "react-native";
 import { useApi } from "@/lib/api";
+import {
+  ENTITLEMENT_SYNC_PATH,
+  SYNC_UNAVAILABLE,
+  normalizeSyncResult,
+  type EntitlementSyncResult,
+} from "@/lib/entitlementSync";
 import { isDemoActive, useDemoStore } from "@/store/demoStore";
 
 export interface PremiumState {
@@ -25,6 +32,13 @@ export interface PremiumState {
    * provider's `isPremium` state won't have re-rendered yet at the call site.
    */
   refresh: () => Promise<boolean>;
+  /**
+   * Has the backend check these StoreKit transaction ids with Apple and record
+   * an active subscription bought by this account (see lib/entitlementSync).
+   * Never rejects: a failure, or a backend without the route, resolves to
+   * reason UNAVAILABLE, and callers fall back to refresh().
+   */
+  sync: (transactionIds: string[]) => Promise<EntitlementSyncResult>;
 }
 
 const PremiumContext = createContext<PremiumState | null>(null);
@@ -35,10 +49,10 @@ const PremiumContext = createContext<PremiumState | null>(null);
 // authoritative server-side enforcement.
 //
 // Mounted once at the authenticated layout (app/(app)/_layout.tsx), so the
-// entitlement is fetched a single time when the app is entered — before any
-// tab or the entry flow — and then cached in this provider for the whole
-// session. Screens read the ready value via useIsPremium() without each one
-// re-confirming on its own mount.
+// entitlement is fetched when the app is entered — before any tab or the entry
+// flow — and then cached in this provider, re-read only on explicit refresh()
+// and when the app returns from the background. Screens read the ready value
+// via useIsPremium() without each one re-confirming on its own mount.
 export function PremiumProvider({ children }: { children: ReactNode }) {
   const api = useApi();
   const [isPremium, setIsPremium] = useState(false);
@@ -63,10 +77,45 @@ export function PremiumProvider({ children }: { children: ReactNode }) {
     }
   }, [api]);
 
+  const sync = useCallback(
+    async (transactionIds: string[]): Promise<EntitlementSyncResult> => {
+      if (isDemoActive()) return { isPremium: true };
+      try {
+        const result = normalizeSyncResult(
+          await api.post<unknown>(ENTITLEMENT_SYNC_PATH, { transactionIds })
+        );
+        if (result.isPremium) setIsPremium(true);
+        return result;
+      } catch {
+        return SYNC_UNAVAILABLE;
+      }
+    },
+    [api]
+  );
+
   // `api` is referentially stable across renders (see useApi), so this runs
   // exactly once for the lifetime of the authenticated session.
   useEffect(() => {
     void refresh();
+  }, [refresh]);
+
+  // Re-read when the app comes back from the background: Apple's server
+  // notification for a purchase can land after the paywall stopped polling, and
+  // an Ask to Buy approval arrives whenever the parent gets to it. Without this
+  // the user stays "free" until a cold start. Only after a real background —
+  // the Face ID sheet or Control Center also bounce through `inactive`, and
+  // those shouldn't each cost a request.
+  useEffect(() => {
+    let wasBackgrounded = false;
+    const sub = AppState.addEventListener("change", (next) => {
+      if (next === "background") {
+        wasBackgrounded = true;
+      } else if (next === "active" && wasBackgrounded) {
+        wasBackgrounded = false;
+        void refresh();
+      }
+    });
+    return () => sub.remove();
   }, [refresh]);
 
   // Memoized because this provider wraps the whole authenticated Stack: a fresh
@@ -74,8 +123,10 @@ export function PremiumProvider({ children }: { children: ReactNode }) {
   // this component, however unrelated.
   const value = useMemo(
     () =>
-      demoActive ? { isPremium: true, loading: false, refresh } : { isPremium, loading, refresh },
-    [demoActive, isPremium, loading, refresh]
+      demoActive
+        ? { isPremium: true, loading: false, refresh, sync }
+        : { isPremium, loading, refresh, sync },
+    [demoActive, isPremium, loading, refresh, sync]
   );
 
   return createElement(PremiumContext.Provider, { value }, children);

@@ -25,10 +25,14 @@ export function CoverageItemPicker({ visible, options, onClose, onSelect }: Prop
             onPress={onClose}
             style={s.closeBtn}
             hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+            accessibilityRole="button"
+            accessibilityLabel="關閉"
           >
             <ChevronLeft size={24} color="#1c1c1e" />
           </TouchableOpacity>
-          <Text style={s.title}>選擇保障項目</Text>
+          <Text style={s.title} accessibilityRole="header">
+            選擇保障項目
+          </Text>
           <View style={{ width: 40 }} />
         </View>
 
@@ -50,6 +54,7 @@ export function CoverageItemPicker({ visible, options, onClose, onSelect }: Prop
               }}
               style={s.row}
               activeOpacity={0.7}
+              accessibilityRole="button"
             >
               <Text style={s.rowLabel}>{item.label}</Text>
             </TouchableOpacity>

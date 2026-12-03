@@ -256,6 +256,25 @@ describe("DemoEngine linked resources", () => {
       expect(valueOf(SEED_IDS.cash)).toBe(35000);
     });
 
+    it("replays the bank credit on the day it was first posted, not on the day of the edit", () => {
+      const dividend = engine.createDividend({
+        entryId: SEED_IDS.tw,
+        payDate: "2026-09-25",
+        amount: 1200,
+        bankEntryId: SEED_IDS.debit,
+        recordIncome: false,
+      });
+      const credited = engine.entryHistory(SEED_IDS.debit)[0]!.createdAt;
+
+      vi.advanceTimersByTime(7 * 86_400_000);
+      engine.updateDividend(dividend.id, { note: "改備註" });
+      expect(engine.entryHistory(SEED_IDS.debit)[0]).toMatchObject({
+        delta: 1200,
+        balance: 481200,
+        createdAt: credited,
+      });
+    });
+
     it("leaves the books untouched when an update names an invalid bank entry", () => {
       const dividend = engine.createDividend({
         entryId: SEED_IDS.tw,

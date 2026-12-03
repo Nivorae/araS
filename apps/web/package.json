@@ -9,6 +9,8 @@
     "lint": "next lint",
     "type-check": "tsc --noEmit",
     "test": "vitest run",
+    "storybook": "storybook dev -p 6006 --no-open",
+    "build-storybook": "storybook build",
     "gen-icons": "node scripts/gen-icons.mjs",
     "indexnow": "node scripts/indexnow.mjs",
     "db:generate": "prisma generate",
@@ -18,13 +20,13 @@
     "db:studio": "dotenv -e ../../.env -- prisma studio",
     "db:rollback": "prisma migrate resolve --rolled-back",
     "db:seed": "dotenv -e ../../.env -- tsx prisma/seed.ts",
-    "clerk:preseed": "dotenv -e ../../.env -- tsx scripts/clerk/preseed-prod-users.ts",
-    "clerk:remap": "dotenv -e ../../.env -- tsx scripts/clerk/remap-user-ids.ts",
     "db:check": "dotenv -e ../../.env -- tsx prisma/assert-dev-db.ts",
+    "db:diagnose": "dotenv -e ../../.env -- tsx prisma/diagnose-ledger.ts",
     "db:reset": "pnpm db:check && dotenv -e ../../.env -- prisma migrate reset --force --skip-seed && pnpm db:seed"
   },
   "dependencies": {
     "@apple/app-store-server-library": "^3.1.0",
+    "@clerk/localizations": "4.6.1",
     "@clerk/nextjs": "^7.3.2",
     "@ducanh2912/next-pwa": "^10.2.9",
     "@prisma/client": "^6.0.0",
@@ -46,6 +48,9 @@
   },
   "devDependencies": {
     "@repo/eslint-config": "workspace:*",
+    "@storybook/addon-a11y": "^10.6.7",
+    "@storybook/addon-docs": "^10.6.7",
+    "@storybook/nextjs-vite": "^10.6.7",
     "@testing-library/jest-dom": "^6.6.3",
     "@testing-library/react": "^16.1.0",
     "@types/node": "^22.9.0",
@@ -55,6 +60,7 @@
     "dotenv-cli": "^7.4.0",
     "jsdom": "^25.0.0",
     "prisma": "^6.0.0",
+    "storybook": "^10.6.7",
     "tsx": "^4.21.0",
     "typescript": "^5.6.3",
     "vitest": "^3.2.7"

@@ -16,7 +16,9 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import { Calculator, Calendar, Check, ChevronLeft, ChevronRight } from "lucide-react-native";
 import { BankLogo } from "./BankLogo";
+import { useConfirmDiscardOnLeave } from "@/hooks/useConfirmDiscard";
 import { useFinanceActions } from "@/hooks/useFinanceActions";
+import { useKeyboardAvoidingOffset } from "@/hooks/useKeyboardAvoidingOffset";
 import { useResponsive } from "@/hooks/useResponsive";
 import { useFinanceStore } from "@/store/financeStore";
 import { useApi, ApiError } from "@/lib/api";
@@ -34,7 +36,7 @@ import { BankPickerModal, BANKS, type BankItem } from "./BankPickerModal";
 import { LoanFormFields, type LoanFormValues } from "./LoanFormFields";
 import { DatePickerModal } from "./DatePickerModal";
 import { parseISODate, toISODate, todayISO, formatDisplayDate } from "@/lib/date";
-import { formatCurrency } from "@/lib/format";
+import { formatCurrency, formatNumber, formatTWDSpoken } from "@/lib/format";
 import { fetchTwdRate } from "@/lib/fx";
 import { PAYWALL_SOURCES, trackRecordCreated } from "@/lib/analytics";
 import type { RepaymentType } from "@repo/shared";
@@ -52,6 +54,18 @@ function getBalanceLabel(topCategory: string) {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+
+// Add-record direction. A liability's value is the amount owed, so for it the
+// "decrease" side is a repayment.
+type RecordDirection = "increase" | "decrease";
+const ASSET_RECORD_DIRECTIONS: { direction: RecordDirection; label: string }[] = [
+  { direction: "increase", label: "收入" },
+  { direction: "decrease", label: "支出" },
+];
+const LIABILITY_RECORD_DIRECTIONS: { direction: RecordDirection; label: string }[] = [
+  { direction: "increase", label: "新增負債" },
+  { direction: "decrease", label: "還款" },
+];
 
 function defaultLoanValues(): LoanFormValues {
   return {
@@ -87,7 +101,8 @@ export interface EntryFormProps {
   initialLoan?: {
     id: string;
     loanName: string;
-    totalAmount: number;
+    /** Outstanding balance now — the entry's value, not the principal at creation. */
+    balance: number;
     annualInterestRate: number;
     termMonths: number;
     startDate: string;
@@ -143,7 +158,11 @@ export function EntryForm({
   const isInvestment =
     topCategory === "投資" && (INVESTMENT_CATS as readonly string[]).includes(subCategory);
   const hasStockPicker = (STOCK_CATS as readonly string[]).includes(subCategory);
-  const isLoan = (LOAN_SUBCATS as readonly string[]).includes(subCategory);
+  // The loan form creates a loan or edits its terms. Appending a record to a
+  // loan is a plain balance change (新增負債 / 還款) like any other liability's —
+  // the loan form there only offered to retype the balance.
+  const isLoan = !addRecord && (LOAN_SUBCATS as readonly string[]).includes(subCategory);
+  const isLoanEdit = isLoan && isEdit;
   const isBankCard = subCategory === "金融卡";
   // The ✏️ edit button edits the entry's BASIC INFO only (name / icon / 納入圖表).
   // It must not touch the balance — that lives in the history records — so the
@@ -168,10 +187,16 @@ export function EntryForm({
   const [balance, setBalance] = useState(
     !isInvestment && !addRecord && initialValue != null ? String(initialValue) : ""
   );
-  // 收入/支出 toggle — only shown for asset entries in add-record mode. Liability
-  // entries keep their existing single-direction (增加負債) semantics.
-  const [recordType, setRecordType] = useState<"income" | "expense">("income");
-  const isExpenseRecord = addRecord && !isLiability && recordType === "expense";
+  // Add-record toggle: 收入/支出 for assets, 新增負債/還款 for liabilities. Only
+  // the standard-balance block renders it, so investments always stay "increase".
+  const [recordDirection, setRecordDirection] = useState<RecordDirection>("increase");
+  const isDecreaseRecord = addRecord && recordDirection === "decrease";
+  const recordDirections = isLiability ? LIABILITY_RECORD_DIRECTIONS : ASSET_RECORD_DIRECTIONS;
+  const amountLabel = !addRecord
+    ? getBalanceLabel(topCategory)
+    : isLiability && isDecreaseRecord
+      ? "還款金額"
+      : "新增金額";
 
   // ── Investment / stock state ──────────────────────────────────────────────────
   const [units, setUnits] = useState(() => {
@@ -213,11 +238,14 @@ export function EntryForm({
   const [showBankPicker, setShowBankPicker] = useState(false);
 
   // ── Loan state ────────────────────────────────────────────────────────────────
+  // Editing pre-fills the amount with the CURRENT balance. The principal saved at
+  // creation is stale once repayments are recorded, and echoing it back on save
+  // used to reset the balance to it.
   const [loanValues, setLoanValues] = useState<LoanFormValues>(() =>
     initialLoan
       ? {
           loanName: initialLoan.loanName,
-          totalAmount: String(initialLoan.totalAmount),
+          totalAmount: String(initialLoan.balance),
           annualInterestRate: String(initialLoan.annualInterestRate),
           termMonths: String(initialLoan.termMonths),
           startDate: initialLoan.startDate,
@@ -333,7 +361,11 @@ export function EntryForm({
   // ── Validation ────────────────────────────────────────────────────────────────
   const validateLoan = (): boolean => {
     const errs: Partial<Record<keyof LoanFormValues, string>> = {};
-    if (!loanValues.totalAmount || parseFloat(loanValues.totalAmount) <= 0)
+    if (isLoanEdit) {
+      // The outstanding balance — 0 once the loan is paid off.
+      const loanBalance = parseFloat(loanValues.totalAmount);
+      if (isNaN(loanBalance) || loanBalance < 0) errs.totalAmount = "請輸入目前貸款餘額";
+    } else if (!loanValues.totalAmount || parseFloat(loanValues.totalAmount) <= 0)
       errs.totalAmount = "請輸入貸款金額";
     if (!loanValues.annualInterestRate || parseFloat(loanValues.annualInterestRate) < 0)
       errs.annualInterestRate = "請輸入年利率";
@@ -357,7 +389,7 @@ export function EntryForm({
       }
     } else {
       if (!balance || isNaN(parseFloat(balance))) {
-        setError(`請輸入${getBalanceLabel(topCategory)}`);
+        setError(`請輸入${amountLabel}`);
         return false;
       }
     }
@@ -371,23 +403,17 @@ export function EntryForm({
   const finalName = isLoan
     ? loanValues.loanName.trim() || subCategory
     : name.trim() || selectedStock?.name || subCategory;
+  // The signed amount typed in: the whole balance for a new entry, the change
+  // for an added record.
+  const enteredAmount = useMemo(() => {
+    const typedBalance = parseFloat(balance) || 0;
+    return isInvestment ? computedValue : isDecreaseRecord ? -typedBalance : typedBalance;
+  }, [balance, isInvestment, computedValue, isDecreaseRecord]);
   const finalValue = useMemo(() => {
     if (isLoan) return parseFloat(loanValues.totalAmount) || 0;
     if (editBasicInfoOnly) return null;
-    const typedBalance = parseFloat(balance) || 0;
-    const entered = isInvestment ? computedValue : isExpenseRecord ? -typedBalance : typedBalance;
-    return addRecord ? baseValue + entered : entered;
-  }, [
-    isLoan,
-    loanValues.totalAmount,
-    editBasicInfoOnly,
-    balance,
-    isInvestment,
-    computedValue,
-    isExpenseRecord,
-    addRecord,
-    baseValue,
-  ]);
+    return addRecord ? baseValue + enteredAmount : enteredAmount;
+  }, [isLoan, loanValues.totalAmount, editBasicInfoOnly, enteredAmount, addRecord, baseValue]);
   const finalDate = isLoan ? loanValues.startDate : date;
 
   // 已存在的項目：「納入圖表」切換即存，不必再按儲存 —— 使用者直覺把它當成設定
@@ -406,32 +432,79 @@ export function EntryForm({
     }
   };
 
+  // ── Unsaved changes ───────────────────────────────────────────────────────────
+  // Everything typed or picked here, against what the screen opened with; while
+  // it differs, leaving asks first. An existing entry's 納入圖表 switch saves on
+  // its own, so it only counts for a new entry.
+  const formSnapshot = JSON.stringify([
+    name,
+    note,
+    date,
+    balance,
+    units,
+    amountStr,
+    isPriceManual ? manualPriceStr : null,
+    selectedStock?.code ?? null,
+    selectedBank?.code ?? null,
+    loanValues,
+    isEdit ? null : includeInChart,
+  ]);
+  const initialSnapshot = useRef(formSnapshot).current;
+  const allowLeave = useConfirmDiscardOnLeave(formSnapshot !== initialSnapshot && !submitting);
+
+  const keyboardOffset = useKeyboardAvoidingOffset();
+
   // ── Submit ────────────────────────────────────────────────────────────────────
   const handleSubmit = async () => {
+    // Without its loan record an edit would fall through to the create branch
+    // below and POST a second, duplicate loan.
+    if (isLoanEdit && !initialLoan) {
+      setError("找不到這筆貸款的資料，請回首頁下拉重新整理後再試");
+      return;
+    }
     if (isLoan && !validateLoan()) return;
     // Basic-info edit has no amount field, so skip the value/units validation.
     if (!isLoan && !editBasicInfoOnly && !validateGeneral()) return;
+    // A record can't take the balance below zero (the server refuses a negative
+    // value too): a repayment larger than the debt, or spending more than the
+    // account holds.
+    if (isDecreaseRecord && finalValue !== null && finalValue < 0) {
+      setError(
+        isLiability
+          ? `還款金額超過目前負債（${formatCurrency(baseValue)}）`
+          : `支出金額超過目前餘額（${formatCurrency(baseValue)}）`
+      );
+      return;
+    }
     setError(null);
     setSubmitting(true);
 
     try {
       if (isLoan) {
-        const loanPayload = {
+        const loanTerms = {
           loanName: loanValues.loanName.trim() || subCategory,
-          totalAmount: parseFloat(loanValues.totalAmount) || 0,
           annualInterestRate: parseFloat(loanValues.annualInterestRate) || 0,
           termMonths: parseInt(loanValues.termMonths) || 0,
           startDate: new Date(loanValues.startDate).toISOString(),
           gracePeriodMonths: parseInt(loanValues.gracePeriodMonths) || 0,
           repaymentType: loanValues.repaymentType,
         };
-        if (isEdit && initialLoan) {
+        const loanAmount = parseFloat(loanValues.totalAmount) || 0;
+        if (isLoanEdit && initialLoan) {
           // Update the existing loan in place — POSTing here would create a
-          // second, duplicate loan entry instead of editing this one.
-          await apiRef.current.patch(`/api/loans/${initialLoan.id}`, loanPayload);
+          // second, duplicate loan entry instead of editing this one. The amount
+          // is the outstanding balance, sent only when the user changed it: the
+          // balance may have moved since this screen opened (a repayment, a 繳款
+          // 同步), and the untouched pre-fill must not overwrite that. Never
+          // `totalAmount` — the server reads that as the legacy principal echo.
+          await apiRef.current.patch(`/api/loans/${initialLoan.id}`, {
+            ...loanTerms,
+            ...(loanAmount !== initialLoan.balance ? { balance: loanAmount } : {}),
+          });
         } else {
           await apiRef.current.post("/api/loans", {
-            ...loanPayload,
+            ...loanTerms,
+            totalAmount: loanAmount,
             category: subCategory,
             includeInChart,
           });
@@ -464,15 +537,16 @@ export function EntryForm({
             name: finalName,
             topCategory,
             subCategory,
-            value,
             includeInChart,
             note: note.trim() || undefined,
             ...(hasStockPicker && selectedStock ? { stockCode: selectedStock.code } : {}),
             ...(unitsParsed != null ? { units: unitsParsed } : {}),
             ...(pricePerShareParsed != null ? { pricePerShare: pricePerShareParsed } : {}),
             ...(isBankCard && selectedBank ? { bankCode: selectedBank.code } : {}),
-            // Back-date the appended record when adding to an existing holding.
-            ...(addRecord ? { createdAt: date } : {}),
+            // An added record sends the change, back-dated to the chosen day. A
+            // new total from this screen's cached balance would overwrite
+            // anything recorded on another device (the web) since the last load.
+            ...(addRecord ? { delta: enteredAmount, createdAt: date } : { value }),
           });
         } else {
           await addEntry({
@@ -493,6 +567,8 @@ export function EntryForm({
           void trackRecordCreated(topCategory);
         }
       }
+      // Saved: the edits are no longer at risk, so the way out shouldn't ask.
+      allowLeave();
       onSaved();
     } catch (e) {
       if (e instanceof ApiError && e.code === "ENTRY_LIMIT_REACHED") {
@@ -518,10 +594,28 @@ export function EntryForm({
   // ── Render ────────────────────────────────────────────────────────────────────
   const accentColor = color === "#FFFFFF" ? "#374254" : color;
   const stockLocked = isEdit || lockStockPicker;
+  // Sign before the standard amount. Appending a record, it is the change to
+  // this entry's balance; creating a liability, the "−" marks the amount owed.
+  const amountSign = addRecord
+    ? isDecreaseRecord
+      ? "−"
+      : isLiability
+        ? "+"
+        : null
+    : isLiability
+      ? "−"
+      : null;
+  // Red when the amount counts against net worth: a debt, or money leaving an
+  // asset. A repayment lowers a debt, so it isn't.
+  const amountIsAdverse = addRecord ? isDecreaseRecord !== isLiability : isLiability;
 
   return (
-    <SafeAreaView style={s.root}>
-      <KeyboardAvoidingView style={s.flex} behavior={Platform.OS === "ios" ? "padding" : "height"}>
+    <SafeAreaView style={s.root} ref={keyboardOffset.ref} onLayout={keyboardOffset.onLayout}>
+      <KeyboardAvoidingView
+        style={s.flex}
+        behavior={Platform.OS === "ios" ? "padding" : "height"}
+        keyboardVerticalOffset={keyboardOffset.offset}
+      >
         <ScrollView
           style={s.flex}
           contentContainerStyle={[
@@ -537,10 +631,12 @@ export function EntryForm({
               onPress={onBack}
               style={s.navCircle}
               hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              accessibilityRole="button"
+              accessibilityLabel="返回"
             >
               <ChevronLeft size={20} color="#1c1c1e" />
             </TouchableOpacity>
-            <Text style={s.titleText}>
+            <Text style={s.titleText} accessibilityRole="header">
               {addRecord ? "新增記錄" : editBasicInfoOnly ? "編輯帳戶" : "帳戶"}
             </Text>
             {/* Subcategory badge — same row as back/title, pinned far right. */}
@@ -557,14 +653,22 @@ export function EntryForm({
                 {finalName}
               </Text>
               {finalValue !== null && (
-                <Text style={s.previewAmount}>{formatCurrency(finalValue)}</Text>
+                // One line that shrinks, rather than a big total wrapping mid-number.
+                <Text
+                  style={s.previewAmount}
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.5}
+                  maxFontSizeMultiplier={1.3}
+                  accessibilityLabel={formatTWDSpoken(finalValue)}
+                >
+                  {formatCurrency(finalValue)}
+                </Text>
               )}
               {hasStockPicker && (
                 <Text style={s.previewMeta}>
                   {`${isCrypto ? "幣價" : "股價"} ${formatCurrency(priceTWD)} · ${getUnitsLabel(subCategory)} ${
-                    derivedUnits > 0
-                      ? derivedUnits.toLocaleString("zh-TW", { maximumFractionDigits: 4 })
-                      : "--"
+                    derivedUnits > 0 ? formatNumber(derivedUnits, 4) : "--"
                   }`}
                 </Text>
               )}
@@ -584,13 +688,18 @@ export function EntryForm({
                 disabled={submitting}
                 style={[s.previewSaveBtn, { opacity: submitting ? 0.4 : 1 }]}
                 hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                accessibilityRole="button"
+                accessibilityLabel={isEdit && !addRecord ? "儲存" : "新增"}
+                accessibilityState={{ disabled: submitting }}
               >
                 {submitting ? (
                   <ActivityIndicator size="small" color="#ffffff" />
                 ) : (
-                  // 只改基本資料（名稱、納入圖表…）時沒有新增任何東西，寫「新增」
+                  // 編輯（基本資料，或貸款條件與餘額）時沒有新增任何東西，寫「新增」
                   // 會讓人以為這頁不用存、開關切了就生效，按返回就把改動丟掉了。
-                  <Text style={s.previewSaveText}>{editBasicInfoOnly ? "儲存" : "新增"}</Text>
+                  <Text style={s.previewSaveText} maxFontSizeMultiplier={1.3}>
+                    {isEdit && !addRecord ? "儲存" : "新增"}
+                  </Text>
                 )}
               </TouchableOpacity>
             </View>
@@ -604,6 +713,7 @@ export function EntryForm({
                 <>
                   <LoanFormFields
                     values={loanValues}
+                    isEdit={isLoanEdit}
                     color={color}
                     onChange={(v) => {
                       setLoanValues(v);
@@ -620,6 +730,7 @@ export function EntryForm({
                       trackColor={{ false: "#e5e5ea", true: "#66788E" }}
                       thumbColor="#ffffff"
                       ios_backgroundColor="#e5e5ea"
+                      accessibilityLabel="納入圖表"
                     />
                   </View>
                 </>
@@ -633,6 +744,8 @@ export function EntryForm({
                         disabled={stockLocked}
                         style={[s.row, { opacity: stockLocked ? 0.6 : 1 }]}
                         activeOpacity={0.7}
+                        accessibilityRole="button"
+                        accessibilityState={{ disabled: stockLocked }}
                       >
                         <Text style={s.rowLabel}>選擇標的</Text>
                         <View style={s.rowRight}>
@@ -655,7 +768,7 @@ export function EntryForm({
 
                   {/* Input mode: quantity vs cost amount (items 4 & 17) */}
                   {hasStockPicker && (
-                    <View style={s.modeRow}>
+                    <View style={s.modeRow} accessibilityRole="radiogroup">
                       {(
                         [
                           { mode: "units" as const, label: isCrypto ? "依數量" : "依股數" },
@@ -670,6 +783,8 @@ export function EntryForm({
                           }}
                           style={[s.modeBtn, inputMode === mode && s.modeBtnActive]}
                           activeOpacity={0.7}
+                          accessibilityRole="radio"
+                          accessibilityState={{ selected: inputMode === mode }}
                         >
                           <Text style={[s.modeText, inputMode === mode && s.modeTextActive]}>
                             {label}
@@ -692,6 +807,9 @@ export function EntryForm({
                               onPress={refreshPrice}
                               disabled={priceLoading}
                               hitSlop={6}
+                              accessibilityRole="button"
+                              accessibilityLabel={isCrypto ? "更新幣價" : "更新股價"}
+                              accessibilityState={{ disabled: priceLoading }}
                             >
                               <Text style={s.refreshLink}>{priceLoading ? "更新中…" : "更新"}</Text>
                             </TouchableOpacity>
@@ -706,8 +824,13 @@ export function EntryForm({
                               placeholder="0.00"
                               placeholderTextColor="#c7c7cc"
                               keyboardType="decimal-pad"
+                              accessibilityLabel={isCrypto ? "幣價" : "股價"}
                             />
-                            <TouchableOpacity onPress={() => setIsPriceManual(false)}>
+                            <TouchableOpacity
+                              onPress={() => setIsPriceManual(false)}
+                              accessibilityRole="button"
+                              accessibilityLabel="改回自動報價"
+                            >
                               <Text style={s.autoLink}>自動</Text>
                             </TouchableOpacity>
                           </View>
@@ -719,13 +842,10 @@ export function EntryForm({
                               setIsPriceManual(true);
                               setManualPriceStr(originalPrice > 0 ? String(originalPrice) : "");
                             }}
+                            accessibilityRole="button"
                           >
                             <Text style={s.priceValue}>
-                              {originalPrice > 0
-                                ? originalPrice.toLocaleString("zh-TW", {
-                                    maximumFractionDigits: 6,
-                                  })
-                                : "--"}
+                              {originalPrice > 0 ? formatNumber(originalPrice, 6) : "--"}
                             </Text>
                             {currency !== "TWD" && originalPrice > 0 && (
                               <Text style={s.fxNote}>
@@ -746,6 +866,7 @@ export function EntryForm({
                                 <TouchableOpacity
                                   onPress={() => setShowFxCalculator(true)}
                                   hitSlop={8}
+                                  accessibilityRole="button"
                                   accessibilityLabel="換匯計算機"
                                 >
                                   <Calculator size={16} color="#8e8e93" />
@@ -763,6 +884,7 @@ export function EntryForm({
                               placeholderTextColor="#c7c7cc"
                               keyboardType="decimal-pad"
                               maxLength={MAX_AMOUNT_LENGTH}
+                              accessibilityLabel="投入金額"
                             />
                           </>
                         ) : (
@@ -778,6 +900,7 @@ export function EntryForm({
                               placeholder="0"
                               placeholderTextColor="#c7c7cc"
                               keyboardType="decimal-pad"
+                              accessibilityLabel={getUnitsLabel(subCategory)}
                             />
                           </>
                         )}
@@ -797,6 +920,7 @@ export function EntryForm({
                           placeholder="0"
                           placeholderTextColor="#c7c7cc"
                           keyboardType="decimal-pad"
+                          accessibilityLabel={getUnitsLabel(subCategory)}
                         />
                         <View style={s.badge}>
                           <Text style={s.badgeText}>TWD</Text>
@@ -813,9 +937,7 @@ export function EntryForm({
                         <Text style={s.computedText}>
                           {"≈ "}
                           <Text style={s.computedNum}>
-                            {derivedUnits > 0
-                              ? derivedUnits.toLocaleString("zh-TW", { maximumFractionDigits: 4 })
-                              : "--"}
+                            {derivedUnits > 0 ? formatNumber(derivedUnits, 4) : "--"}
                           </Text>
                           {` ${getUnitsLabel(subCategory)}`}
                         </Text>
@@ -823,7 +945,7 @@ export function EntryForm({
                         <Text style={s.computedText}>
                           {"= TWD "}
                           <Text style={s.computedNum}>
-                            {Math.round(computedValue).toLocaleString("zh-TW")}
+                            {formatNumber(Math.round(computedValue))}
                           </Text>
                         </Text>
                       )}
@@ -833,25 +955,24 @@ export function EntryForm({
               ) : (
                 /* Standard balance */
                 <>
-                  {/* 收入/支出 toggle — asset entries only, add-record mode only. */}
-                  {addRecord && !isLiability && (
-                    <View style={s.modeRow}>
-                      {(
-                        [
-                          { type: "income" as const, label: "收入" },
-                          { type: "expense" as const, label: "支出" },
-                        ] satisfies { type: "income" | "expense"; label: string }[]
-                      ).map(({ type, label }) => (
+                  {/* Add-record direction: 收入/支出, or 新增負債/還款 for a liability. */}
+                  {addRecord && (
+                    <View style={s.modeRow} accessibilityRole="radiogroup">
+                      {recordDirections.map(({ direction, label }) => (
                         <TouchableOpacity
-                          key={type}
+                          key={direction}
                           onPress={() => {
-                            setRecordType(type);
+                            setRecordDirection(direction);
                             setError(null);
                           }}
-                          style={[s.modeBtn, recordType === type && s.modeBtnActive]}
+                          style={[s.modeBtn, recordDirection === direction && s.modeBtnActive]}
                           activeOpacity={0.7}
+                          accessibilityRole="radio"
+                          accessibilityState={{ selected: recordDirection === direction }}
                         >
-                          <Text style={[s.modeText, recordType === type && s.modeTextActive]}>
+                          <Text
+                            style={[s.modeText, recordDirection === direction && s.modeTextActive]}
+                          >
                             {label}
                           </Text>
                         </TouchableOpacity>
@@ -859,17 +980,13 @@ export function EntryForm({
                     </View>
                   )}
                   <View style={s.row}>
-                    <Text style={s.rowLabel}>
-                      {addRecord ? "新增金額" : getBalanceLabel(topCategory)}
-                    </Text>
+                    <Text style={s.rowLabel}>{amountLabel}</Text>
                     <View style={s.rowRight}>
-                      {(isLiability || isExpenseRecord) && <Text style={s.minus}>−</Text>}
+                      {amountSign && (
+                        <Text style={[s.sign, amountIsAdverse && s.adverse]}>{amountSign}</Text>
+                      )}
                       <TextInput
-                        style={[
-                          s.bigInput,
-                          { textAlign: "right" },
-                          (isLiability || isExpenseRecord) && { color: "#ff3b30" },
-                        ]}
+                        style={[s.bigInput, { textAlign: "right" }, amountIsAdverse && s.adverse]}
                         value={balance}
                         onChangeText={(t) => {
                           setBalance(t);
@@ -879,13 +996,9 @@ export function EntryForm({
                         placeholderTextColor="#c7c7cc"
                         keyboardType="decimal-pad"
                         maxLength={MAX_AMOUNT_LENGTH}
+                        accessibilityLabel={amountLabel}
                       />
-                      <View
-                        style={[
-                          s.badge,
-                          (isLiability || isExpenseRecord) && { backgroundColor: "#ff3b30" },
-                        ]}
-                      >
+                      <View style={[s.badge, amountIsAdverse && s.adverseBadge]}>
                         <Text style={s.badgeText}>TWD</Text>
                       </View>
                     </View>
@@ -903,6 +1016,7 @@ export function EntryForm({
                   onPress={() => setShowBankPicker(true)}
                   style={s.row}
                   activeOpacity={0.7}
+                  accessibilityRole="button"
                 >
                   <Text style={s.rowLabel}>銀行圖示</Text>
                   <View style={s.rowRight}>
@@ -935,6 +1049,7 @@ export function EntryForm({
                       placeholder={`自訂名稱，預設為${subCategory}`}
                       placeholderTextColor="#c7c7cc"
                       returnKeyType="done"
+                      accessibilityLabel="帳戶名稱"
                     />
                   </View>
                 )}
@@ -949,6 +1064,8 @@ export function EntryForm({
                       style={s.row}
                       onPress={() => setShowDatePicker(true)}
                       activeOpacity={0.7}
+                      accessibilityRole="button"
+                      accessibilityLabel={`日期，${formatDisplayDate(date)}`}
                     >
                       <Text style={s.rowLabel}>日期</Text>
                       <View style={s.rowRight}>
@@ -970,6 +1087,7 @@ export function EntryForm({
                     trackColor={{ false: "#e5e5ea", true: "#66788E" }}
                     thumbColor="#ffffff"
                     ios_backgroundColor="#e5e5ea"
+                    accessibilityLabel="納入圖表"
                   />
                 </View>
 
@@ -988,6 +1106,7 @@ export function EntryForm({
                         returnKeyType="done"
                         maxLength={10}
                         multiline
+                        accessibilityLabel="備註"
                       />
                     </View>
                   </>
@@ -1239,7 +1358,9 @@ const s = StyleSheet.create({
   },
   bigInput: { fontSize: 20, fontWeight: "600", color: "#1c1c1e", minWidth: 80 },
   dateText: { fontSize: 15, color: "#1c1c1e" },
-  minus: { fontSize: 20, fontWeight: "600", color: "#ff3b30" },
+  sign: { fontSize: 20, fontWeight: "600", color: "#1c1c1e" },
+  adverse: { color: "#ff3b30" },
+  adverseBadge: { backgroundColor: "#ff3b30" },
   badge: {
     backgroundColor: "#66788E",
     borderRadius: 20,

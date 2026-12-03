@@ -1,9 +1,12 @@
 import { Tabs } from "expo-router";
 import { dismissKeyboardOnTabBlur } from "@/lib/keyboard";
-import { View } from "react-native";
+import { AppState, View } from "react-native";
 import { useAuth } from "@clerk/clerk-expo";
 import { useEffect, useRef, type ComponentProps } from "react";
 import { useFinanceActions } from "@/hooks/useFinanceActions";
+import { useFinanceStore } from "@/store/financeStore";
+import { NetWorthProvider } from "@/hooks/useNetWorth";
+import { useReduceMotion } from "@/hooks/useReduceMotion";
 import { TopGlassNav } from "@/components/TopGlassNav";
 
 // expo-router 沒有直接匯出 bottom-tabs 的 options 型別，從 Tabs 的 props 取出來
@@ -67,30 +70,51 @@ function DataLoader() {
     }
   }, [isSignedIn, fetchAll]);
 
+  // The load above runs once per mount. If it failed — launched offline, or iOS
+  // cut the request when the app was backgrounded — try again whenever the app
+  // comes back to the foreground, instead of waiting for 重試 / pull-to-refresh.
+  useEffect(() => {
+    if (!isSignedIn) return;
+    const sub = AppState.addEventListener("change", (next) => {
+      if (next !== "active") return;
+      const { error, loading } = useFinanceStore.getState();
+      if (error && !loading) void fetchAll();
+    });
+    return () => sub.remove();
+  }, [isSignedIn, fetchAll]);
+
   return null;
 }
 
 export default function TabsLayout() {
+  const reduceMotion = useReduceMotion();
   return (
     <View style={{ flex: 1, backgroundColor: "#f2f2f7" }}>
       <DataLoader />
-      <Tabs
-        screenListeners={dismissKeyboardOnTabBlur}
-        screenOptions={{
-          headerShown: false,
-          // Bottom tab bar hidden — navigation lives in the floating TopGlassNav.
-          tabBarStyle: { display: "none" },
-          animation: "shift",
-          sceneStyleInterpolator,
-          transitionSpec,
-        }}
-      >
-        {/* 資產頁不套用共用的淡入滑動，改由卡片堆疊在 focus 時一張張進場。 */}
-        <Tabs.Screen name="index" options={{ animation: "none" }} />
-        <Tabs.Screen name="transactions" />
-        {/* 退休頁不套用共用的淡入滑動，改由頁面自己在 focus 時重播進場動畫。 */}
-        <Tabs.Screen name="retirement" options={{ animation: "none" }} />
-      </Tabs>
+      {/* Home and 理財規劃 read one net worth from here (market value, charted
+          entries only) so the two tabs agree, and quotes are fetched once. */}
+      <NetWorthProvider>
+        <Tabs
+          screenListeners={dismissKeyboardOnTabBlur}
+          screenOptions={{
+            headerShown: false,
+            // Bottom tab bar hidden — navigation lives in the floating TopGlassNav.
+            tabBarStyle: { display: "none" },
+            // Reduce Motion: a plain cross-fade instead of the slide + scale. The
+            // custom interpolator/spec must be left out too — passed alongside
+            // "fade" they would still drive the slide.
+            ...(reduceMotion
+              ? { animation: "fade" as const }
+              : { animation: "shift" as const, sceneStyleInterpolator, transitionSpec }),
+          }}
+        >
+          {/* 資產頁不套用共用的淡入滑動，改由卡片堆疊在 focus 時一張張進場。 */}
+          <Tabs.Screen name="index" options={{ animation: "none" }} />
+          <Tabs.Screen name="transactions" />
+          {/* 退休頁不套用共用的淡入滑動，改由頁面自己在 focus 時重播進場動畫。 */}
+          <Tabs.Screen name="retirement" options={{ animation: "none" }} />
+        </Tabs>
+      </NetWorthProvider>
       <TopGlassNav />
     </View>
   );

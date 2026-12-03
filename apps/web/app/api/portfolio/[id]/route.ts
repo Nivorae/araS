@@ -3,6 +3,7 @@ import { auth } from "@clerk/nextjs/server";
 import { UpdatePortfolioItemSchema } from "@repo/shared";
 import { portfolioService } from "@/services/portfolio.service";
 import { ok, err, handleError } from "@/lib/api-response";
+import { readJson } from "@/lib/read-json";
 import { logSecurityEvent } from "@/lib/security-log";
 
 export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
@@ -18,7 +19,7 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
       logSecurityEvent({ type: "ownership_violation", userId, resource: `portfolio/${id}` });
       return err("NOT_FOUND", "Portfolio item not found", 404);
     }
-    const data = UpdatePortfolioItemSchema.parse(await req.json());
+    const data = UpdatePortfolioItemSchema.parse(await readJson(req));
     const item = await portfolioService.update(id, data, userId);
     return ok(item);
   } catch (e) {
