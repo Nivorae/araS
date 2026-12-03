@@ -160,6 +160,25 @@ describe("entry history stays consistent", () => {
     expect(updated).toMatchObject({ value: 0, name: "空錢包" });
   });
 
+  it("answers in the list's shape, so a holding keeps its units on screen", async () => {
+    const stock = fake.seedEntry({
+      userId: USER,
+      name: "台積電",
+      topCategory: "股票",
+      subCategory: "台股",
+      value: 100000,
+    });
+    fake.seedHistory({ entryId: stock.id, delta: 100000, balance: 100000, units: 100 });
+
+    const updated = await entriesService.update(
+      stock.id as string,
+      { delta: 50000, units: 50, pricePerShare: 1000 },
+      USER
+    );
+
+    expect(updated).toMatchObject({ value: 150000, units: 150, loan: null, insurance: null });
+  });
+
   it("does nothing for another user's entry", async () => {
     const bank = seedAccount("流動資金", [["2026-11-01", 1000]]);
     expect(await entriesService.update(bank, { value: 1 }, "user_other")).toBeNull();
@@ -224,10 +243,15 @@ describe("transfers move liabilities the right way", () => {
     const bank = seedAccount("流動資金", [["2026-11-01", 50000]]);
     const card = seedAccount("負債", [["2026-11-01", 10000]]);
 
-    await entriesService.transfer({ fromEntryId: bank, toEntryId: card, amount: 10000 }, USER);
+    const result = await entriesService.transfer(
+      { fromEntryId: bank, toEntryId: card, amount: 10000 },
+      USER
+    );
 
     expect(fake.value(bank)).toBe(40000);
     expect(fake.value(card)).toBe(0);
+    expect(result.from).toMatchObject({ id: bank, value: 40000, units: null, loan: null });
+    expect(result.to).toMatchObject({ id: card, value: 0, units: null, loan: null });
   });
 
   it("a cash advance raises the debt by amount + fee and credits the amount", async () => {

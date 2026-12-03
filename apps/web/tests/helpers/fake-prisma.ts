@@ -20,6 +20,9 @@ type Args = {
   include?: Record<string, unknown>;
   orderBy?: Row | Row[];
   take?: number;
+  by?: string[];
+  _sum?: Record<string, unknown>;
+  _count?: Record<string, unknown>;
 };
 
 const DECIMALS: Record<string, string[]> = {
@@ -28,6 +31,7 @@ const DECIMALS: Record<string, string[]> = {
   loan: ["totalAmount", "annualInterestRate"],
   dividend: ["amount", "perShare", "shares", "reinvestAmount", "reinvestPrice", "reinvestUnits"],
   transaction: ["amount"],
+  insurance: [],
 };
 
 const DEFAULTS: Record<string, Row> = {
@@ -63,6 +67,7 @@ export function createFakePrisma(start = new Date("2026-12-01T03:00:00Z")) {
     loan: [],
     dividend: [],
     transaction: [],
+    insurance: [],
   };
   // Every `SELECT … FOR UPDATE` / advisory-lock statement, with its values.
   const lockCalls: unknown[][] = [];
@@ -97,6 +102,8 @@ export function createFakePrisma(start = new Date("2026-12-01T03:00:00Z")) {
         const c = cond as Row;
         if ("in" in c) return (c.in as unknown[]).includes(value);
         if ("gt" in c) return (comparable(value) as number) > (comparable(c.gt) as number);
+        if ("gte" in c) return (comparable(value) as number) >= (comparable(c.gte) as number);
+        if ("lt" in c) return (comparable(value) as number) < (comparable(c.lt) as number);
         throw new Error(`fake prisma: unsupported filter on ${model}.${key}`);
       }
       return comparable(value) === comparable(cond);
@@ -121,7 +128,10 @@ export function createFakePrisma(start = new Date("2026-12-01T03:00:00Z")) {
     return Object.fromEntries(Object.keys(select).map((k) => [k, row[k]]));
   }
 
-  const RELATIONS: Record<string, string[]> = { loan: ["entry"], entry: ["history", "loan"] };
+  const RELATIONS: Record<string, string[]> = {
+    loan: ["entry"],
+    entry: ["history", "loan", "insurance"],
+  };
 
   function relation(model: string, row: Row, rel: string, spec: unknown): unknown {
     const s = (spec === true ? {} : spec) as Args;
@@ -138,6 +148,11 @@ export function createFakePrisma(start = new Date("2026-12-01T03:00:00Z")) {
     if (model === "entry" && rel === "loan") {
       const loan = tables.loan!.find((l) => l.entryId === row.id);
       return loan ? { ...loan } : null;
+    }
+    if (model === "entry" && rel === "insurance") {
+      const insurance = tables.insurance!.find((i) => i.entryId === row.id);
+      if (!insurance) return null;
+      return s.select ? pick(insurance, s.select) : { ...insurance };
     }
     throw new Error(`fake prisma: unsupported relation ${model}.${rel}`);
   }
@@ -186,6 +201,40 @@ export function createFakePrisma(start = new Date("2026-12-01T03:00:00Z")) {
         return row;
       },
       count: async (args?: Args) => find(args).length,
+      // Only what the services ask for: `_sum` and `_count` of named columns,
+      // both skipping nulls the way SQL's SUM and COUNT(column) do.
+      groupBy: async (args: Args) => {
+        const groups = new Map<string, Row[]>();
+        for (const r of find(args)) {
+          const key = JSON.stringify((args.by ?? []).map((k) => r[k]));
+          groups.set(key, [...(groups.get(key) ?? []), r]);
+        }
+        return [...groups.values()].map((members) => {
+          const out: Row = Object.fromEntries((args.by ?? []).map((k) => [k, members[0]![k]]));
+          if (args._sum) {
+            out._sum = Object.fromEntries(
+              Object.keys(args._sum).map((f) => {
+                const present = members.map((m) => m[f]).filter((v) => v != null);
+                return [
+                  f,
+                  present.length
+                    ? present.reduce<Prisma.Decimal>(
+                        (sum, v) => sum.plus(v as Prisma.Decimal),
+                        new Prisma.Decimal(0)
+                      )
+                    : null,
+                ];
+              })
+            );
+          }
+          if (args._count) {
+            out._count = Object.fromEntries(
+              Object.keys(args._count).map((f) => [f, members.filter((m) => m[f] != null).length])
+            );
+          }
+          return out;
+        });
+      },
       create: async (args: Args) => {
         const now = tick();
         const row = normalize(name, {
@@ -233,6 +282,7 @@ export function createFakePrisma(start = new Date("2026-12-01T03:00:00Z")) {
     loan: model("loan"),
     dividend: model("dividend"),
     transaction: model("transaction"),
+    insurance: model("insurance"),
     $executeRaw: async (_strings: TemplateStringsArray, ...values: unknown[]) => {
       lockCalls.push(values);
       return 1;

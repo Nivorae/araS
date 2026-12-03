@@ -81,46 +81,78 @@ const MONTH_LABELS = [
 // Past this many months the "all" range switches to yearly buckets, so a long
 // history stays readable on a phone-width chart instead of turning into noise.
 const MAX_MONTHLY_BUCKETS = 24;
+const MONTHS_IN_RANGE = { "6m": 6, "1y": 12 } as const;
 
-// A bucket's exclusive upper bound, never past now: the newest bucket covers
-// only the elapsed part of the current period, so its point is dated today
-// rather than at a future period boundary.
-function bucketEnd(boundary: number, nowMs: number): Date {
-  return new Date(Math.min(boundary, nowMs));
+// Taiwan has no daylight saving time, so its offset never changes.
+const TAIPEI_OFFSET_MS = 8 * 60 * 60 * 1000;
+
+// Records are dated by calendar day: the app sends "YYYY-MM-DD", stored as that
+// day's UTC midnight. So the chart's "today" has to be Taiwan's today. Measured
+// against the UTC clock, a record dated today sat in the future from 00:00 to
+// 08:00 local time and was left out of the chart until then, and on the first
+// of a month it fell past the last bucket altogether.
+interface ChartClock {
+  nowMs: number;
+  // Taiwan's current year and month (0-11).
+  year: number;
+  month: number;
+  // Rows dated before this have happened: the day after Taiwan's today.
+  cutoffMs: number;
 }
 
-// All bucket maths is UTC so the boundaries don't shift with the server's
-// timezone. Date.UTC normalises out-of-range months, which is what lets the
-// offset below walk backwards across a year boundary.
-function monthlyBuckets(count: number, endYear: number, endMonth: number, nowMs: number) {
+function chartClock(nowMs: number): ChartClock {
+  const local = new Date(nowMs + TAIPEI_OFFSET_MS);
+  const year = local.getUTCFullYear();
+  const month = local.getUTCMonth();
+  return { nowMs, year, month, cutoffMs: Date.UTC(year, month, local.getUTCDate() + 1) };
+}
+
+interface Bucket {
+  period: string;
+  // Rows dated before this make up the bucket's balance.
+  end: Date;
+  // The point's date: the period's end, or now for the period still running.
+  date: Date;
+}
+
+function makeBucket(period: string, boundary: number, clock: ChartClock): Bucket {
+  return {
+    period,
+    end: new Date(Math.min(boundary, clock.cutoffMs)),
+    date: new Date(Math.min(boundary, clock.nowMs)),
+  };
+}
+
+// Bucket boundaries are UTC midnights, the same calendar-day convention the
+// rows are stored in. Date.UTC normalises out-of-range months, which is what
+// lets the offset below walk backwards across a year boundary.
+function monthlyBuckets(count: number, clock: ChartClock): Bucket[] {
   return Array.from({ length: count }, (_, i) => {
-    const offset = endMonth - (count - 1 - i);
-    return {
-      period: MONTH_LABELS[((offset % 12) + 12) % 12]!,
-      end: bucketEnd(Date.UTC(endYear, offset + 1, 1), nowMs),
-    };
+    const offset = clock.month - (count - 1 - i);
+    const period = MONTH_LABELS[((offset % 12) + 12) % 12]!;
+    return makeBucket(period, Date.UTC(clock.year, offset + 1, 1), clock);
   });
 }
 
-function buildBuckets(range: NetWorthRange, earliest: Date) {
-  const nowMs = Date.now();
-  const now = new Date(nowMs);
-  const year = now.getUTCFullYear();
-  const month = now.getUTCMonth();
+function buildBuckets(range: NetWorthRange, earliest: Date, clock: ChartClock): Bucket[] {
+  if (range !== "all") return monthlyBuckets(MONTHS_IN_RANGE[range], clock);
 
-  if (range !== "all") return monthlyBuckets(range === "1y" ? 12 : 6, year, month, nowMs);
-
-  const spanMonths = (year - earliest.getUTCFullYear()) * 12 + (month - earliest.getUTCMonth());
-  if (spanMonths <= MAX_MONTHLY_BUCKETS) {
-    return monthlyBuckets(spanMonths + 1, year, month, nowMs);
-  }
+  const spanMonths =
+    (clock.year - earliest.getUTCFullYear()) * 12 + (clock.month - earliest.getUTCMonth());
+  if (spanMonths <= MAX_MONTHLY_BUCKETS) return monthlyBuckets(spanMonths + 1, clock);
 
   const firstYear = earliest.getUTCFullYear();
-  return Array.from({ length: year - firstYear + 1 }, (_, i) => ({
-    period: `${firstYear + i}`,
-    end: bucketEnd(Date.UTC(firstYear + i + 1, 0, 1), nowMs),
-  }));
+  return Array.from({ length: clock.year - firstYear + 1 }, (_, i) =>
+    makeBucket(`${firstYear + i}`, Date.UTC(firstYear + i + 1, 0, 1), clock)
+  );
 }
+
+// Where a fixed range's first bucket begins.
+function rangeStart(range: keyof typeof MONTHS_IN_RANGE, clock: ChartClock): Date {
+  return new Date(Date.UTC(clock.year, clock.month - (MONTHS_IN_RANGE[range] - 1), 1));
+}
+
+type BalancePoint = { entryId: string; balance: Prisma.Decimal; createdAt: Date };
 
 // Thrown by assertCanCreateEntry() when a non-premium user is already at
 // FREE_ENTRY_LIMIT. The route layer maps this to a 403 ENTRY_LIMIT_REACHED envelope.
@@ -184,23 +216,45 @@ function inflowSign(topCategory: string): 1 | -1 {
 
 export class EntriesService {
   async list(userId: string) {
-    const entries = await prisma.entry.findMany({
-      where: { userId },
+    return this.listShape(prisma, { userId });
+  }
+
+  // The shape list() returns — loan, the insurance summary and summed units —
+  // for any set of the user's entries. Update and transfer answer with it too:
+  // the app stores what they return in place of the list row, and a bare entry
+  // made holdings lose their units and loans their details until the next full
+  // reload.
+  private async listShape(client: Prisma.TransactionClient, where: Prisma.EntryWhereInput) {
+    const entries = await client.entry.findMany({
+      where,
       orderBy: { createdAt: "desc" },
       include: {
         loan: true,
-        history: { select: { units: true } },
         insurance: { select: { id: true, insuranceType: true, insurer: true, insuredName: true } },
       },
     });
-    return entries.map(({ history, loan, insurance, ...e }) => ({
+    if (entries.length === 0) return [];
+
+    // Summed in the database: loading every history row of every entry just to
+    // add up units made each launch heavier the longer an account was used.
+    const sums = await client.entryHistory.groupBy({
+      by: ["entryId"],
+      where: { entryId: { in: entries.map((e) => e.id) } },
+      _sum: { units: true },
+      _count: { units: true },
+    });
+    const unitsByEntry = new Map(
+      sums
+        .filter((row) => row._count.units > 0)
+        .map((row) => [row.entryId, row._sum.units ? d(row._sum.units) : 0])
+    );
+
+    return entries.map(({ loan, insurance, ...e }) => ({
       ...e,
       value: d(e.value),
       loan: loan ? serializeLoan(loan) : null,
       insurance: insurance ?? null,
-      units: history.some((h) => h.units != null)
-        ? history.reduce((s, h) => s + (h.units ? d(h.units) : 0), 0)
-        : null,
+      units: unitsByEntry.get(e.id) ?? null,
     }));
   }
 
@@ -313,8 +367,8 @@ export class EntriesService {
           ...(createdAt ? { createdAt: new Date(createdAt) } : {}),
         });
       }
-      const entry = await tx.entry.findUniqueOrThrow({ where: { id } });
-      return { ...entry, value: d(entry.value) };
+      const [entry] = await this.listShape(tx, { id, userId });
+      return entry ?? null;
     });
   }
 
@@ -430,13 +484,10 @@ export class EntriesService {
       await postHistory(tx, from.id, { delta: fromDelta, note: fromNote, createdAt: timestamp });
       await postHistory(tx, to.id, { delta: toDelta, note: toNote, createdAt: timestamp });
 
-      const [updatedFrom, updatedTo] = await Promise.all([
-        tx.entry.findUniqueOrThrow({ where: { id: from.id } }),
-        tx.entry.findUniqueOrThrow({ where: { id: to.id } }),
-      ]);
+      const shaped = await this.listShape(tx, { id: { in: [from.id, to.id] }, userId });
       return {
-        from: { ...updatedFrom, value: d(updatedFrom.value) },
-        to: { ...updatedTo, value: d(updatedTo.value) },
+        from: shaped.find((e) => e.id === from.id)!,
+        to: shaped.find((e) => e.id === to.id)!,
       };
     });
   }
@@ -495,14 +546,38 @@ export class EntriesService {
     });
     if (entries.length === 0) return { range, points: [] };
 
-    const rows = await prisma.entryHistory.findMany({
-      where: { entryId: { in: entries.map((e) => e.id) } },
-      select: { entryId: true, balance: true, createdAt: true },
-      orderBy: HISTORY_ORDER_ASC,
-    });
+    const entryIds = entries.map((e) => e.id);
+    const clock = chartClock(Date.now());
+    const select = { entryId: true, balance: true, createdAt: true } as const;
+
+    let rows: BalancePoint[];
+    if (range === "all") {
+      rows = await prisma.entryHistory.findMany({
+        where: { entryId: { in: entryIds } },
+        select,
+        orderBy: HISTORY_ORDER_ASC,
+      });
+    } else {
+      // From before the range only the balance each entry carried into it
+      // matters: one row per entry instead of its whole past.
+      const start = rangeStart(range, clock);
+      const carried = await prisma.$queryRaw<BalancePoint[]>`
+        SELECT DISTINCT ON ("entryId") "entryId", "balance", "createdAt"
+        FROM "EntryHistory"
+        WHERE "entryId" IN (${Prisma.join(entryIds)}) AND "createdAt" < ${start}
+        ORDER BY "entryId", "createdAt" DESC, "id" DESC`;
+      const within = await prisma.entryHistory.findMany({
+        where: { entryId: { in: entryIds }, createdAt: { gte: start } },
+        select,
+        orderBy: HISTORY_ORDER_ASC,
+      });
+      // Every carried row predates every row in the range, so each entry's
+      // rows stay in canonical order.
+      rows = [...carried, ...within];
+    }
     if (rows.length === 0) return { range, points: [] };
 
-    const buckets = buildBuckets(range, rows[0]!.createdAt);
+    const buckets = buildBuckets(range, rows[0]!.createdAt, clock);
     const byEntry = new Map<string, { createdAt: Date; balance: number }[]>();
     for (const r of rows) {
       const list = byEntry.get(r.entryId);
@@ -540,7 +615,7 @@ export class EntriesService {
 
       return {
         period: bucket.period,
-        date: bucket.end.toISOString(),
+        date: bucket.date.toISOString(),
         totalAssets,
         totalLiabilities,
         netWorth: totalAssets - totalLiabilities,

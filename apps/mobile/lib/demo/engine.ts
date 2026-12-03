@@ -70,32 +70,63 @@ const MONTH_LABELS = [
 ] as const;
 const MAX_MONTHLY_BUCKETS = 24;
 
-function monthlyBuckets(count: number, endYear: number, endMonth: number, nowMs: number) {
+// 與 apps/web/services/entries.service.ts 的 chartClock 同一套：紀錄以日曆日記帳
+// （"YYYY-MM-DD" 存成那天的 UTC 零點），所以圖表的「今天」與「這個月」要用台灣時間算
+// （UTC+8，沒有日光節約）。照 UTC 算的話，今天日期的紀錄在台灣 0–8 點會被當成未來而不入圖。
+const TAIPEI_OFFSET_MS = 8 * 60 * 60 * 1000;
+
+interface ChartClock {
+  nowMs: number;
+  /** 台灣現在的年、月（0–11）。 */
+  year: number;
+  month: number;
+  /** 早於這個時間的紀錄都已發生：台灣「明天」的 UTC 零點。 */
+  cutoffMs: number;
+}
+
+function chartClock(nowMs: number): ChartClock {
+  const local = new Date(nowMs + TAIPEI_OFFSET_MS);
+  const year = local.getUTCFullYear();
+  const month = local.getUTCMonth();
+  return { nowMs, year, month, cutoffMs: Date.UTC(year, month, local.getUTCDate() + 1) };
+}
+
+interface Bucket {
+  period: string;
+  /** 早於這個時間的紀錄構成這一點的餘額。 */
+  end: number;
+  /** 這一點的日期：期間結束，或進行中的期間就用現在。 */
+  date: number;
+}
+
+function makeBucket(period: string, boundary: number, clock: ChartClock): Bucket {
+  return {
+    period,
+    end: Math.min(boundary, clock.cutoffMs),
+    date: Math.min(boundary, clock.nowMs),
+  };
+}
+
+function monthlyBuckets(count: number, clock: ChartClock): Bucket[] {
   return Array.from({ length: count }, (_, i) => {
-    const offset = endMonth - (count - 1 - i);
-    return {
-      period: MONTH_LABELS[((offset % 12) + 12) % 12]!,
-      end: Math.min(Date.UTC(endYear, offset + 1, 1), nowMs),
-    };
+    const offset = clock.month - (count - 1 - i);
+    const period = MONTH_LABELS[((offset % 12) + 12) % 12]!;
+    return makeBucket(period, Date.UTC(clock.year, offset + 1, 1), clock);
   });
 }
 
-function buildBuckets(range: NetWorthRange, earliestMs: number) {
-  const nowMs = Date.now();
-  const now = new Date(nowMs);
-  const year = now.getUTCFullYear();
-  const month = now.getUTCMonth();
-  if (range !== "all") return monthlyBuckets(range === "1y" ? 12 : 6, year, month, nowMs);
+function buildBuckets(range: NetWorthRange, earliestMs: number, clock: ChartClock): Bucket[] {
+  if (range !== "all") return monthlyBuckets(range === "1y" ? 12 : 6, clock);
 
   const earliest = new Date(earliestMs);
-  const spanMonths = (year - earliest.getUTCFullYear()) * 12 + (month - earliest.getUTCMonth());
-  if (spanMonths <= MAX_MONTHLY_BUCKETS) return monthlyBuckets(spanMonths + 1, year, month, nowMs);
+  const spanMonths =
+    (clock.year - earliest.getUTCFullYear()) * 12 + (clock.month - earliest.getUTCMonth());
+  if (spanMonths <= MAX_MONTHLY_BUCKETS) return monthlyBuckets(spanMonths + 1, clock);
 
   const firstYear = earliest.getUTCFullYear();
-  return Array.from({ length: year - firstYear + 1 }, (_, i) => ({
-    period: `${firstYear + i}`,
-    end: Math.min(Date.UTC(firstYear + i + 1, 0, 1), nowMs),
-  }));
+  return Array.from({ length: clock.year - firstYear + 1 }, (_, i) =>
+    makeBucket(`${firstYear + i}`, Date.UTC(firstYear + i + 1, 0, 1), clock)
+  );
 }
 
 const STOCK_CATS: readonly string[] = STOCK_SUBCATEGORIES;
@@ -463,7 +494,7 @@ export class DemoEngine {
     // bucket 是遞增的，所以每筆資產的歷史用一個只往前走的游標讀一次就好。
     const cursors = new Map<string, number>();
     const balances = new Map<string, number>();
-    const points = buildBuckets(range, rows[0]!.at).map((bucket) => {
+    const points = buildBuckets(range, rows[0]!.at, chartClock(Date.now())).map((bucket) => {
       let totalAssets = 0;
       let totalLiabilities = 0;
       for (const entry of charted) {
@@ -483,7 +514,7 @@ export class DemoEngine {
       }
       return {
         period: bucket.period,
-        date: new Date(bucket.end).toISOString(),
+        date: new Date(bucket.date).toISOString(),
         totalAssets,
         totalLiabilities,
         netWorth: totalAssets - totalLiabilities,
