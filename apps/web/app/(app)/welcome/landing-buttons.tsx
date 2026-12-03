@@ -1,7 +1,7 @@
 "use client";
 
-import { useRouter } from "next/navigation";
-import { useState } from "react";
+import Link from "next/link";
+import { useState, type MouseEvent } from "react";
 import styles from "./landing-buttons.module.css";
 
 function Sheen() {
@@ -79,7 +79,8 @@ const BUTTONS = [
       borderRadius: 100,
       fontSize: 14,
       fontWeight: 500,
-      color: "#8e8e93",
+      // #8e8e93 measured 3.3:1 here; this is the body grey used elsewhere (5.3:1).
+      color: "#6b6b70",
       background:
         "linear-gradient(160deg, rgba(255,255,255,0.60) 0%, rgba(245,245,248,0.45) 65%, rgba(238,238,244,0.40) 100%)",
       border: "1.5px solid rgba(180,180,190,0.40)",
@@ -92,31 +93,36 @@ const BUTTONS = [
   },
 ] as const;
 
+// Real links rather than buttons that call router.push: they can be opened in
+// a new tab, Next.js prefetches them, and assistive tech announces them as links.
 export function LandingButtons() {
-  const router = useRouter();
+  // The link being followed: it shows a spinner, and further taps are ignored
+  // until the next page takes over (it unmounts this one).
   const [activeHref, setActiveHref] = useState<string | null>(null);
 
-  function handleClick(href: string) {
-    if (activeHref) return;
+  function handleClick(e: MouseEvent<HTMLAnchorElement>, href: string) {
+    if (activeHref) {
+      e.preventDefault();
+      return;
+    }
+    // A modified click opens a new tab and leaves this page where it is.
+    if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
     setActiveHref(href);
-    router.push(href);
   }
 
   return (
-    <div
-      className="absolute right-0 left-0 flex flex-col items-center"
-      style={{ bottom: 36, gap: 12, zIndex: 20 }}
-    >
+    <div className="flex flex-col items-center" style={{ gap: 12 }}>
       {BUTTONS.map((btn) => {
         const isActive = activeHref === btn.href;
         const isDisabled = activeHref !== null;
 
         return (
-          <button
+          <Link
             key={btn.href}
-            onClick={() => handleClick(btn.href)}
-            disabled={isDisabled}
-            className="relative flex items-center justify-center overflow-hidden transition-opacity hover:opacity-80 focus-visible:ring-2 focus-visible:ring-[#374254]/60 focus-visible:ring-offset-2 focus-visible:outline-none disabled:pointer-events-none"
+            href={btn.href}
+            onClick={(e) => handleClick(e, btn.href)}
+            aria-disabled={isDisabled || undefined}
+            className="relative flex items-center justify-center overflow-hidden transition-opacity hover:opacity-80 focus-visible:ring-2 focus-visible:ring-[#374254]/60 focus-visible:ring-offset-2 focus-visible:outline-none aria-disabled:pointer-events-none"
             style={{
               ...btn.style,
               opacity: isActive ? 0.7 : isDisabled ? 0.5 : 1,
@@ -126,7 +132,7 @@ export function LandingButtons() {
             <Sheen />
             {isActive ? <span className={styles.spinner} aria-hidden /> : btn.label}
             {isActive && <span className="sr-only">{btn.loadingLabel}</span>}
-          </button>
+          </Link>
         );
       })}
     </div>

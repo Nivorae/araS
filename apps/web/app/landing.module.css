@@ -1,0 +1,73 @@
+/*
+ * Landing-page motion, in CSS rather than JS. Everything is fully visible in
+ * the server HTML; the effects below only layer on top:
+ *
+ * - .reveal / .pop fade sections and cards in as they scroll into view, in
+ *   browsers with scroll-driven animations (Chrome, Edge, Safari 26). Others
+ *   show the content as it is. Nothing waits for JavaScript, and nothing is
+ *   hidden again after it has been scrolled past.
+ * - .float drifts the situation photos up and down. A CSS animation stops
+ *   inside display:none, so the copies hidden at the current breakpoint
+ *   cost nothing.
+ *
+ * All of it is off for prefers-reduced-motion.
+ */
+
+@media (prefers-reduced-motion: no-preference) {
+  @supports (animation-timeline: view()) {
+    .reveal,
+    .pop {
+      animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+      animation-fill-mode: both;
+      animation-timeline: view();
+      animation-range: entry 0% entry 70%;
+    }
+
+    .reveal {
+      animation-name: reveal-up;
+    }
+
+    .pop {
+      animation-name: pop-in;
+    }
+  }
+
+  /* Duration, delay and travel come from the element's --float-* properties. */
+  .float {
+    animation: float var(--float-duration, 6s) ease-in-out var(--float-delay, 0s) infinite;
+  }
+}
+
+@keyframes reveal-up {
+  from {
+    opacity: 0;
+    transform: translateY(44px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(30px) scale(0.9);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* Composes with the card's own `rotate` (its resting tilt), which stays put
+   when the animation is off. */
+@keyframes float {
+  0%,
+  100% {
+    transform: translateY(0) rotate(0deg);
+  }
+  50% {
+    transform: translateY(calc(var(--float-amount, 14px) * -1)) rotate(1.5deg);
+  }
+}

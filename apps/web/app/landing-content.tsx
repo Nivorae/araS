@@ -1,9 +1,7 @@
 "use client";
 
-import { useState } from "react";
-import Link from "next/link";
+import { useState, type CSSProperties } from "react";
 import Image from "next/image";
-import { motion, MotionConfig, type MotionStyle, type Variants } from "motion/react";
 import { useAuth } from "@clerk/nextjs";
 import {
   Wallet,
@@ -19,31 +17,48 @@ import {
   Plus,
   type LucideIcon,
 } from "lucide-react";
+import { SiteFooter, SiteHeader } from "@/components/site-nav";
+import { APP_STORE_URL } from "@/lib/site-url";
 import { LANDING_FAQ } from "./landing-faq";
+import styles from "./landing.module.css";
 
 /* -------------------------------------------------------------------------- */
 /*  Config                                                                     */
 /* -------------------------------------------------------------------------- */
 
-const PRIVACY_HREF = "/privacy";
-const DOWNLOAD_HREF = "https://apps.apple.com/tw/app/id6785747999"; // araS 資產紀錄 on the App Store (slug-less form; Apple redirects to canonical)
+interface Shot {
+  src: string;
+  alt: string;
+}
 
-// 五支手機的截圖插槽。把圖片放到 apps/web/public/landing/ 後，
-// 這裡的路徑就會自動顯示；找不到檔案時會回退成占位畫面。
-const PHONE_SHOTS = [
-  "/landing/phone-1.png",
-  "/landing/phone-2.png",
-  "/landing/phone-3.png",
-  "/landing/phone-4.png",
-  "/landing/phone-5.png",
+// 五支手機的截圖插槽（apps/web/public/landing/）。找不到檔案時會回退成占位畫面。
+// 每張圖各寫各的 alt：同一句 alt 重複 15 次，螢幕閱讀器和搜尋引擎都分不出差別。
+const PHONE_SHOTS: Shot[] = [
+  {
+    src: "/landing/phone-1.png",
+    alt: "araS 新增帳戶畫面：流動資金、負債、投資、固定資產與應收款分類",
+  },
+  { src: "/landing/phone-2.png", alt: "araS 資產總覽：新台幣淨資產與五大分類卡片" },
+  { src: "/landing/phone-3.png", alt: "araS 上架宣傳圖：App 圖示與 App Store 下載標章" },
+  { src: "/landing/phone-4.png", alt: "araS 退休計劃：目標達成率、退休缺口與財務自由預測" },
+  { src: "/landing/phone-5.png", alt: "araS 投資損益：資產與負債對照及每月走勢圖" },
 ];
 
 // 情境照（16:9），在 Showcase 區塊不規則地夾在手機兩側。
-const SITUATION_SHOTS = [
-  "/landing/situation-1.png",
-  "/landing/situation-2.png",
-  "/landing/situation-3.png",
-  "/landing/situation-4.png",
+const SITUATION_SHOTS: Shot[] = [
+  {
+    src: "/landing/situation-1.png",
+    alt: "araS 的介面卡片：資產分類、投資損益、新增帳戶與最近交易",
+  },
+  { src: "/landing/situation-2.png", alt: "書桌上攤著帳單與手寫收支筆記，一旁用 araS 整理資產" },
+  {
+    src: "/landing/situation-3.png",
+    alt: "手機立在展示座上顯示 araS 退休計劃，旁邊是透明小豬撲滿",
+  },
+  {
+    src: "/landing/situation-4.png",
+    alt: "手機上的 araS 淨資產總覽，周圍是固定資產、投資與最近交易卡片",
+  },
 ];
 
 interface Feature {
@@ -55,9 +70,9 @@ interface Feature {
 const FEATURES: Feature[] = [
   { icon: Wallet, title: "淨資產總覽", desc: "一眼看清總資產與淨值" },
   { icon: Scale, title: "資產與負債", desc: "分類管理每一筆進出" },
-  { icon: ArrowLeftRight, title: "交易紀錄", desc: "收支一筆不漏，自動歸類" },
+  { icon: ArrowLeftRight, title: "交易紀錄", desc: "記錄收入、支出與轉帳，帳戶餘額自動更新" },
   { icon: PieChart, title: "投資組合", desc: "追蹤台股、美股與海外股票的持股與報酬" },
-  { icon: Umbrella, title: "保險保障", desc: "集中管理所有保單資訊" },
+  { icon: Umbrella, title: "保險保障", desc: "集中管理所有保單資訊（Premium）" },
   { icon: TrendingUp, title: "退休規劃", desc: "預估未來，提早準備" },
 ];
 
@@ -80,44 +95,20 @@ const HIGHLIGHTS: Feature[] = [
 ];
 
 /* -------------------------------------------------------------------------- */
-/*  Motion variants — 入場 (whileInView) + 離場 (滾出視窗自動回到 hidden)        */
-/* -------------------------------------------------------------------------- */
-
-const EASE = [0.22, 1, 0.36, 1] as const;
-
-const fadeUp: Variants = {
-  hidden: { opacity: 0, y: 44 },
-  show: { opacity: 1, y: 0, transition: { duration: 0.6, ease: EASE } },
-};
-
-const stagger: Variants = {
-  hidden: {},
-  show: { transition: { staggerChildren: 0.09, delayChildren: 0.05 } },
-};
-
-const popIn: Variants = {
-  hidden: { opacity: 0, y: 30, scale: 0.9 },
-  show: { opacity: 1, y: 0, scale: 1, transition: { duration: 0.55, ease: EASE } },
-};
-
-// 讓每個區塊滾入時進場、滾出時退場的共用視窗設定
-const inView = { once: false, amount: 0.2 } as const;
-
-/* -------------------------------------------------------------------------- */
 /*  Phone frame                                                                */
 /* -------------------------------------------------------------------------- */
 
 function PhoneFrame({
-  src,
+  shot,
   width = 240,
   priority = false,
 }: {
-  src?: string | undefined;
+  shot?: Shot | undefined;
   width?: number;
   priority?: boolean;
 }) {
   const [errored, setErrored] = useState(false);
-  const showImg = src && !errored;
+  const showImg = shot && !errored;
 
   return (
     <div
@@ -147,8 +138,8 @@ function PhoneFrame({
         />
         {showImg ? (
           <Image
-            src={src}
-            alt="araS App 畫面"
+            src={shot.src}
+            alt={shot.alt}
             fill
             sizes="248px"
             priority={priority}
@@ -176,54 +167,54 @@ function PhoneFrame({
 /* -------------------------------------------------------------------------- */
 
 function SituationCard({
-  src,
+  shot,
   width,
   rotate = 0,
   fluid = false,
-  className,
-  style = {},
+  className = "",
+  style,
   floatAmount = 14,
   floatDuration = 6,
   floatDelay = 0,
 }: {
-  src?: string | undefined;
+  shot?: Shot | undefined;
   width?: number;
   rotate?: number;
   fluid?: boolean;
   className?: string;
-  style?: MotionStyle;
+  style?: CSSProperties;
   floatAmount?: number;
   floatDuration?: number;
   floatDelay?: number;
 }) {
-  if (!src) return null;
+  if (!shot) return null;
   return (
-    // 外層：滾入時的進場動畫（受父層 stagger 控制）
-    <motion.div variants={popIn} className={className} style={style}>
-      {/* 內層：持續上下漂浮 + 輕微擺動，各張以不同週期／延遲錯開，較自然 */}
-      <motion.div
-        className="overflow-hidden rounded-[20px] border border-black/[0.05] bg-white shadow-[0_26px_60px_-22px_rgba(15,20,35,0.4)]"
-        style={{ width: fluid ? "100%" : width }}
-        initial={{ rotate }}
-        animate={{ y: [0, -floatAmount, 0], rotate: [rotate, rotate + 1.5, rotate] }}
-        transition={{
-          duration: floatDuration,
-          delay: floatDelay,
-          repeat: Infinity,
-          ease: "easeInOut",
-        }}
+    // 外層：滾入時的進場；內層：持續上下漂浮 + 輕微擺動，各張以不同週期／延遲錯開。
+    // 兩者都是 CSS（landing.module.css），所以分在兩層、各自的 transform 不會互相覆蓋。
+    <div className={`${styles.pop} ${className}`} style={style}>
+      <div
+        className={`overflow-hidden rounded-[20px] border border-black/[0.05] bg-white shadow-[0_26px_60px_-22px_rgba(15,20,35,0.4)] ${styles.float}`}
+        style={
+          {
+            width: fluid ? "100%" : width,
+            rotate: `${rotate}deg`,
+            "--float-amount": `${floatAmount}px`,
+            "--float-duration": `${floatDuration}s`,
+            "--float-delay": `${floatDelay}s`,
+          } as CSSProperties
+        }
       >
         <div className="relative w-full" style={{ aspectRatio: "16 / 9" }}>
           <Image
-            src={src}
-            alt="araS 使用情境"
+            src={shot.src}
+            alt={shot.alt}
             fill
             sizes="(max-width: 1024px) 45vw, 320px"
             className="object-cover"
           />
         </div>
-      </motion.div>
-    </motion.div>
+      </div>
+    </div>
   );
 }
 
@@ -233,21 +224,19 @@ function SituationCard({
 
 export function LandingContent({ year }: { year: number }) {
   return (
-    <MotionConfig reducedMotion="user">
-      {/* overflow-x-clip, not -hidden: "hidden" makes this div a scroll container,
-          which the sticky header would then stick to instead of the viewport. */}
-      <div className="min-h-screen overflow-x-clip bg-white text-[#1c1c1e]">
-        <NavBar />
-        <main>
-          <Hero />
-          <Showcase />
-          <Highlights />
-          <Faq />
-          <CtaBand />
-        </main>
-        <Footer year={year} />
-      </div>
-    </MotionConfig>
+    // overflow-x-clip, not -hidden: "hidden" makes this div a scroll container,
+    // which the sticky header would then stick to instead of the viewport.
+    <div className="min-h-screen overflow-x-clip bg-white text-[#1c1c1e]">
+      <NavBar />
+      <main>
+        <Hero />
+        <Showcase />
+        <Highlights />
+        <Faq />
+        <CtaBand />
+      </main>
+      <SiteFooter year={year} />
+    </div>
   );
 }
 
@@ -255,41 +244,7 @@ export function LandingContent({ year }: { year: number }) {
 
 function NavBar() {
   const { isSignedIn } = useAuth();
-  const webAppHref = isSignedIn ? "/assets" : "/welcome";
-
-  return (
-    <header className="sticky top-0 z-50 border-b border-black/5 bg-white/80 backdrop-blur-xl">
-      <nav className="mx-auto flex h-16 max-w-6xl items-center justify-between px-5 sm:px-8">
-        <Link href="/" className="flex items-center gap-2">
-          <Image src="/icons/icon.svg" alt="araS" width={30} height={30} className="rounded-lg" />
-          <span className="text-lg font-bold tracking-tight">araS</span>
-        </Link>
-        <div className="flex items-center gap-2 sm:gap-3">
-          {/* Hidden on phones (it's in the footer): with all three links the
-              row needs ~360px and the CJK labels break mid-word below that. */}
-          <Link
-            href={PRIVACY_HREF}
-            className="hidden rounded-full px-3 py-2 text-sm font-medium whitespace-nowrap text-[#6b6b70] transition-colors hover:text-[#1c1c1e] sm:block"
-          >
-            隱私政策
-          </Link>
-          <Link
-            href={webAppHref}
-            className="rounded-full px-3 py-2 text-sm font-medium whitespace-nowrap text-[#6b6b70] transition-colors hover:text-[#1c1c1e]"
-          >
-            網頁版
-          </Link>
-          <a
-            href={DOWNLOAD_HREF}
-            className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-[#374254] px-4 py-2 text-sm font-semibold whitespace-nowrap text-white transition-transform hover:scale-[1.03] active:scale-95"
-          >
-            <Download size={15} strokeWidth={2.5} />
-            下載
-          </a>
-        </div>
-      </nav>
-    </header>
-  );
+  return <SiteHeader webAppHref={isSignedIn ? "/assets" : "/welcome"} />;
 }
 
 /* -------------------------------- Hero ------------------------------------ */
@@ -303,6 +258,8 @@ const HERO_PHONES = [
   { width: 168, y: 76, z: 10, show: "hidden xl:block" },
 ];
 
+// No entrance animation up here: the headline, CTA and centre phone (the LCP
+// image) must be visible in the server HTML, not wait for anything to run.
 function Hero() {
   return (
     <section className="relative overflow-hidden">
@@ -316,72 +273,55 @@ function Hero() {
       />
 
       <div className="relative mx-auto max-w-6xl px-5 pt-14 pb-4 text-center sm:px-8 sm:pt-20">
-        {/* initial={false} (inherited by the children) renders the hero in its
-            final "show" state on the server. Starting from "hidden" put
-            opacity:0 into the static HTML, so the headline, CTA and LCP phone
-            stayed invisible until the JS bundle hydrated. */}
-        <motion.div initial={false} animate="show" variants={stagger}>
-          <motion.div variants={fadeUp} className="mb-6 flex justify-center">
-            <Image
-              src="/icons/icon.svg"
-              alt="araS"
-              width={72}
-              height={72}
-              priority
-              className="rounded-[18px] shadow-[0_10px_30px_rgba(55,66,84,0.28)]"
-            />
-          </motion.div>
+        <div className="mb-6 flex justify-center">
+          {/* alt="" — the h1 right below already starts with the brand name. */}
+          <Image
+            src="/icons/icon.svg"
+            alt=""
+            width={72}
+            height={72}
+            priority
+            className="rounded-[18px] shadow-[0_10px_30px_rgba(55,66,84,0.28)]"
+          />
+        </div>
 
-          <motion.h1
-            variants={fadeUp}
-            className="mx-auto max-w-3xl text-4xl leading-[1.1] font-extrabold tracking-tight text-[#1c1c1e] sm:text-6xl"
+        <h1 className="mx-auto max-w-3xl text-4xl leading-[1.1] font-extrabold tracking-tight text-[#1c1c1e] sm:text-6xl">
+          {/* Keyword-bearing brand text for crawlers/screen readers; the
+              visible headline stays purely aspirational. */}
+          <span className="sr-only">araS 個人資產管理工具 — </span>
+          掌握你的每一分資產
+        </h1>
+
+        <p className="mx-auto mt-5 max-w-xl text-base text-[#6b6b70] sm:text-lg">
+          araS 是一款個人資產管理工具，把現金、股票、加密貨幣、不動產、貸款與保單
+          <br className="hidden sm:block" />
+          整合在同一個介面，即時計算你的新台幣淨值。
+        </p>
+
+        <div className="mt-8 flex flex-col items-center gap-3">
+          <a
+            href={APP_STORE_URL}
+            className="inline-flex items-center gap-2 rounded-full bg-[#374254] px-7 py-3.5 text-base font-semibold text-white shadow-[0_10px_24px_rgba(55,66,84,0.3)] transition-transform hover:scale-[1.03] active:scale-95"
           >
-            {/* Keyword-bearing brand text for crawlers/screen readers; the
-                visible headline stays purely aspirational. */}
-            <span className="sr-only">araS 個人資產管理工具 — </span>
-            掌握你的每一分資產
-          </motion.h1>
-
-          <motion.p
-            variants={fadeUp}
-            className="mx-auto mt-5 max-w-xl text-base text-[#6b6b70] sm:text-lg"
-          >
-            araS 是一款個人資產管理工具，把現金、股票、加密貨幣、不動產、貸款與保單
-            <br className="hidden sm:block" />
-            整合在同一個介面，即時計算你的新台幣淨值。
-          </motion.p>
-
-          <motion.div variants={fadeUp} className="mt-8 flex flex-col items-center gap-3">
-            <a
-              href={DOWNLOAD_HREF}
-              className="inline-flex items-center gap-2 rounded-full bg-[#374254] px-7 py-3.5 text-base font-semibold text-white shadow-[0_10px_24px_rgba(55,66,84,0.3)] transition-transform hover:scale-[1.03] active:scale-95"
-            >
-              <Download size={18} strokeWidth={2.5} />
-              免費下載使用
-            </a>
-            <p className="text-sm text-[#6b6b70]">Google／LINE 一鍵登入・資料加密保護</p>
-          </motion.div>
-        </motion.div>
+            <Download size={18} strokeWidth={2.5} />
+            免費下載使用
+          </a>
+          <p className="text-sm text-[#6b6b70]">Apple／Google／LINE 一鍵登入・資料加密保護</p>
+        </div>
       </div>
 
-      {/* 手機扇形 — initial={false} for the same reason as above */}
-      <motion.div
-        initial={false}
-        animate="show"
-        variants={stagger}
-        className="relative mx-auto mt-6 flex max-w-6xl items-start justify-center px-5 pb-16 sm:px-8"
-      >
+      {/* 手機扇形 */}
+      <div className="relative mx-auto mt-6 flex max-w-6xl items-start justify-center px-5 pb-16 sm:px-8">
         {HERO_PHONES.map((p, i) => (
-          <motion.div
+          <div
             key={i}
-            variants={popIn}
             className={p.show}
             style={{ marginTop: p.y, zIndex: p.z, marginInline: -14 }}
           >
-            <PhoneFrame src={PHONE_SHOTS[i]} width={p.width} priority={i === 2} />
-          </motion.div>
+            <PhoneFrame shot={PHONE_SHOTS[i]} width={p.width} priority={i === 2} />
+          </div>
         ))}
-      </motion.div>
+      </div>
     </section>
   );
 }
@@ -391,33 +331,22 @@ function Hero() {
 function Showcase() {
   return (
     <section className="mx-auto max-w-6xl px-5 py-20 sm:px-8 sm:py-28">
-      <motion.div
-        variants={fadeUp}
-        initial="hidden"
-        whileInView="show"
-        viewport={inView}
-        className="mx-auto max-w-2xl text-center"
-      >
+      <div className={`mx-auto max-w-2xl text-center ${styles.reveal}`}>
         <h2 className="text-3xl font-extrabold tracking-tight sm:text-5xl">
           一個 App，管理你的全部財務
         </h2>
         <p className="mx-auto mt-4 max-w-lg text-base text-[#6b6b70] sm:text-lg">
           從日常收支到長期規劃，araS 內建你需要的每一個模組，不必再切換多個工具。提供 iOS App
-          與網頁版，Android 使用者可直接使用網頁版；用 Google 或 LINE 帳號登入，免記密碼。
+          與網頁版，Android 使用者可直接使用網頁版；用 Google 或 LINE 帳號登入（iOS App 另可用
+          Apple），免記密碼。
         </p>
-      </motion.div>
+      </div>
 
       {/* 桌面：不規則情境圖左右各兩張夾著手機 */}
-      <motion.div
-        variants={stagger}
-        initial="hidden"
-        whileInView="show"
-        viewport={inView}
-        className="relative mt-16 hidden h-[600px] lg:block"
-      >
+      <div className="relative mt-16 hidden h-[600px] lg:block">
         {/* 左側兩張 */}
         <SituationCard
-          src={SITUATION_SHOTS[0]}
+          shot={SITUATION_SHOTS[0]}
           width={304}
           rotate={-5}
           className="absolute z-10"
@@ -427,7 +356,7 @@ function Showcase() {
           floatDelay={0}
         />
         <SituationCard
-          src={SITUATION_SHOTS[2]}
+          shot={SITUATION_SHOTS[2]}
           width={264}
           rotate={4}
           className="absolute z-20"
@@ -439,7 +368,7 @@ function Showcase() {
 
         {/* 右側兩張 */}
         <SituationCard
-          src={SITUATION_SHOTS[3]}
+          shot={SITUATION_SHOTS[3]}
           width={288}
           rotate={5}
           className="absolute z-10"
@@ -449,7 +378,7 @@ function Showcase() {
           floatDelay={0.6}
         />
         <SituationCard
-          src={SITUATION_SHOTS[1]}
+          shot={SITUATION_SHOTS[1]}
           width={304}
           rotate={-4}
           className="absolute z-20"
@@ -460,25 +389,19 @@ function Showcase() {
         />
 
         {/* 中間手機 */}
-        <motion.div variants={popIn} className="absolute top-8 left-1/2 z-30 -translate-x-1/2">
-          <PhoneFrame src={PHONE_SHOTS[2]} width={248} />
-        </motion.div>
-      </motion.div>
+        <div className={`absolute top-8 left-1/2 z-30 -translate-x-1/2 ${styles.pop}`}>
+          <PhoneFrame shot={PHONE_SHOTS[2]} width={248} />
+        </div>
+      </div>
 
       {/* 手機／平板：手機在上，情境圖不規則兩欄排列 */}
       <div className="mt-14 flex flex-col items-center gap-12 lg:hidden">
-        <motion.div variants={popIn} initial="hidden" whileInView="show" viewport={inView}>
-          <PhoneFrame src={PHONE_SHOTS[2]} width={220} />
-        </motion.div>
-        <motion.div
-          variants={stagger}
-          initial="hidden"
-          whileInView="show"
-          viewport={inView}
-          className="grid w-full max-w-xl grid-cols-2 gap-4 sm:gap-5"
-        >
+        <div className={styles.pop}>
+          <PhoneFrame shot={PHONE_SHOTS[2]} width={220} />
+        </div>
+        <div className="grid w-full max-w-xl grid-cols-2 gap-4 sm:gap-5">
           <SituationCard
-            src={SITUATION_SHOTS[0]}
+            shot={SITUATION_SHOTS[0]}
             fluid
             rotate={-3}
             className="mt-5"
@@ -487,7 +410,7 @@ function Showcase() {
             floatDelay={0}
           />
           <SituationCard
-            src={SITUATION_SHOTS[1]}
+            shot={SITUATION_SHOTS[1]}
             fluid
             rotate={3}
             floatAmount={12}
@@ -495,7 +418,7 @@ function Showcase() {
             floatDelay={1.2}
           />
           <SituationCard
-            src={SITUATION_SHOTS[2]}
+            shot={SITUATION_SHOTS[2]}
             fluid
             rotate={2}
             floatAmount={12}
@@ -503,7 +426,7 @@ function Showcase() {
             floatDelay={0.6}
           />
           <SituationCard
-            src={SITUATION_SHOTS[3]}
+            shot={SITUATION_SHOTS[3]}
             fluid
             rotate={-2}
             className="-mt-5"
@@ -511,33 +434,24 @@ function Showcase() {
             floatDuration={7.8}
             floatDelay={1.8}
           />
-        </motion.div>
+        </div>
       </div>
 
       {/* 功能模組一覽 */}
-      <motion.div
-        variants={stagger}
-        initial="hidden"
-        whileInView="show"
-        viewport={inView}
-        className="mx-auto mt-20 grid max-w-3xl grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3"
-      >
+      <div className="mx-auto mt-20 grid max-w-3xl grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
         {FEATURES.map((f) => (
-          <FeatureCard key={f.title} feature={f} align="left" />
+          <FeatureCard key={f.title} feature={f} />
         ))}
-      </motion.div>
+      </div>
     </section>
   );
 }
 
-function FeatureCard({ feature, align }: { feature: Feature; align: "left" | "right" }) {
+function FeatureCard({ feature }: { feature: Feature }) {
   const Icon = feature.icon;
   return (
-    <motion.div
-      variants={popIn}
-      className={`flex items-center gap-3.5 rounded-2xl border border-black/[0.06] bg-white p-4 shadow-[0_8px_24px_rgba(15,20,35,0.06)] ${
-        align === "right" ? "lg:flex-row-reverse lg:text-right" : ""
-      }`}
+    <div
+      className={`flex items-center gap-3.5 rounded-2xl border border-black/[0.06] bg-white p-4 shadow-[0_8px_24px_rgba(15,20,35,0.06)] ${styles.pop}`}
     >
       <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#374254]/8 text-[#374254]">
         <Icon size={22} strokeWidth={2} />
@@ -546,7 +460,7 @@ function FeatureCard({ feature, align }: { feature: Feature; align: "left" | "ri
         <span className="block text-[15px] font-semibold text-[#1c1c1e]">{feature.title}</span>
         <span className="block text-[13px] text-[#6b6b70]">{feature.desc}</span>
       </span>
-    </motion.div>
+    </div>
   );
 }
 
@@ -556,40 +470,29 @@ function Highlights() {
   return (
     <section className="bg-[#f7f8fa] py-20 sm:py-28">
       <div className="mx-auto max-w-6xl px-5 sm:px-8">
-        <motion.h2
-          variants={fadeUp}
-          initial="hidden"
-          whileInView="show"
-          viewport={inView}
-          className="mx-auto max-w-2xl text-center text-3xl font-extrabold tracking-tight sm:text-4xl"
+        <h2
+          className={`mx-auto max-w-2xl text-center text-3xl font-extrabold tracking-tight sm:text-4xl ${styles.reveal}`}
         >
           安心、直覺，為你而設計
-        </motion.h2>
+        </h2>
 
-        <motion.div
-          variants={stagger}
-          initial="hidden"
-          whileInView="show"
-          viewport={inView}
-          className="mt-14 grid grid-cols-1 gap-6 md:grid-cols-3"
-        >
+        <div className="mt-14 grid grid-cols-1 gap-6 md:grid-cols-3">
           {HIGHLIGHTS.map((h) => {
             const Icon = h.icon;
             return (
-              <motion.div
+              <div
                 key={h.title}
-                variants={popIn}
-                className="rounded-3xl border border-black/[0.06] bg-white p-7 shadow-[0_8px_28px_rgba(15,20,35,0.05)]"
+                className={`rounded-3xl border border-black/[0.06] bg-white p-7 shadow-[0_8px_28px_rgba(15,20,35,0.05)] ${styles.pop}`}
               >
                 <span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[#374254] text-white">
                   <Icon size={24} strokeWidth={2} />
                 </span>
                 <h3 className="mt-5 text-lg font-bold text-[#1c1c1e]">{h.title}</h3>
                 <p className="mt-2 text-[15px] leading-relaxed text-[#6b6b70]">{h.desc}</p>
-              </motion.div>
+              </div>
             );
           })}
-        </motion.div>
+        </div>
       </div>
     </section>
   );
@@ -597,28 +500,19 @@ function Highlights() {
 
 /* --------------------------------- FAQ ---------------------------------- */
 
+// id="faq" matches the FAQPage @id in page.tsx; /support links here.
 function Faq() {
   return (
-    <section className="mx-auto max-w-3xl px-5 py-20 sm:px-8 sm:py-28">
-      <motion.h2
-        variants={fadeUp}
-        initial="hidden"
-        whileInView="show"
-        viewport={inView}
-        className="text-center text-3xl font-extrabold tracking-tight sm:text-4xl"
+    <section id="faq" className="mx-auto max-w-3xl px-5 py-20 sm:px-8 sm:py-28">
+      <h2
+        className={`text-center text-3xl font-extrabold tracking-tight sm:text-4xl ${styles.reveal}`}
       >
         常見問題
-      </motion.h2>
+      </h2>
 
-      <motion.div
-        variants={stagger}
-        initial="hidden"
-        whileInView="show"
-        viewport={inView}
-        className="mt-12 divide-y divide-black/[0.08] border-y border-black/[0.08]"
-      >
+      <div className="mt-12 divide-y divide-black/[0.08] border-y border-black/[0.08]">
         {LANDING_FAQ.map(({ q, a }) => (
-          <motion.details key={q} variants={fadeUp} className="group py-5">
+          <details key={q} className={`group py-5 ${styles.reveal}`}>
             <summary className="flex cursor-pointer items-center justify-between gap-4 text-[17px] font-semibold text-[#1c1c1e] [&::-webkit-details-marker]:hidden">
               {q}
               <span className="shrink-0 text-[#8e8e93] transition-transform duration-200 group-open:rotate-45">
@@ -626,9 +520,9 @@ function Faq() {
               </span>
             </summary>
             <p className="mt-3 text-[15px] leading-relaxed text-[#6b6b70]">{a}</p>
-          </motion.details>
+          </details>
         ))}
-      </motion.div>
+      </div>
     </section>
   );
 }
@@ -638,12 +532,8 @@ function Faq() {
 function CtaBand() {
   return (
     <section className="px-5 py-20 sm:px-8 sm:py-24">
-      <motion.div
-        variants={fadeUp}
-        initial="hidden"
-        whileInView="show"
-        viewport={inView}
-        className="relative mx-auto max-w-5xl overflow-hidden rounded-[32px] px-8 py-16 text-center sm:py-20"
+      <div
+        className={`relative mx-auto max-w-5xl overflow-hidden rounded-[32px] px-8 py-16 text-center sm:py-20 ${styles.reveal}`}
         style={{ background: "linear-gradient(150deg, #1a2233 0%, #0e1424 100%)" }}
       >
         <div
@@ -658,44 +548,13 @@ function CtaBand() {
           免費下載 araS，幾分鐘就能建立屬於你的資產總覽。
         </p>
         <a
-          href={DOWNLOAD_HREF}
+          href={APP_STORE_URL}
           className="relative mt-8 inline-flex items-center gap-2 rounded-full bg-white px-7 py-3.5 text-base font-semibold text-[#0e1424] transition-transform hover:scale-[1.03] active:scale-95"
         >
           <Download size={18} strokeWidth={2.5} />
           立即下載
         </a>
-      </motion.div>
-    </section>
-  );
-}
-
-/* ------------------------------- Footer ----------------------------------- */
-
-function Footer({ year }: { year: number }) {
-  return (
-    <footer className="border-t border-black/5 bg-white">
-      <div className="mx-auto flex max-w-6xl flex-col items-center justify-between gap-4 px-5 py-8 sm:flex-row sm:px-8">
-        <div className="flex items-center gap-2">
-          <Image src="/icons/icon.svg" alt="araS" width={22} height={22} className="rounded-md" />
-          <span className="text-sm font-semibold">araS</span>
-          <span className="text-sm text-[#6b6b70]">個人資產管理工具</span>
-        </div>
-        <div className="flex flex-wrap items-center justify-center gap-x-5 gap-y-2 text-sm text-[#6b6b70]">
-          <Link href="/about" className="transition-colors hover:text-[#1c1c1e]">
-            關於
-          </Link>
-          <Link href={PRIVACY_HREF} className="transition-colors hover:text-[#1c1c1e]">
-            隱私政策
-          </Link>
-          <Link href="/terms" className="transition-colors hover:text-[#1c1c1e]">
-            使用條款
-          </Link>
-          <Link href="/support" className="transition-colors hover:text-[#1c1c1e]">
-            支援
-          </Link>
-          <span>© {year} araS</span>
-        </div>
       </div>
-    </footer>
+    </section>
   );
 }

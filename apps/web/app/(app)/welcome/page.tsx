@@ -114,14 +114,27 @@ const entryClasses = [
 
 export default function RootPage() {
   return (
-    <main className="relative overflow-hidden" style={{ height: "100dvh", background: "#f7f7fa" }}>
+    // A flex column rather than absolutely placed blocks: on a short screen
+    // (iPhone SE, any phone in landscape) the logo and the buttons used to
+    // overlap, with no way to scroll. The two flex-1 blocks split the spare
+    // height evenly, so the logo stays centred while there is room; the bottom
+    // one can't shrink below the buttons, so on a short screen the logo moves
+    // up and, if that's not enough, the page grows and scrolls.
+    <main
+      className="relative flex min-h-dvh flex-col overflow-hidden"
+      style={{ background: "#f7f7fa" }}
+    >
       {/*
-        Background depth cards. The stage keeps the composition at phone
-        proportions and centres it, so on an iPad the cards frame the logo
-        instead of splaying out to the far edges of a 768–1366pt screen.
+        Background depth cards (decorative placeholder values, hidden from
+        assistive tech). The stage keeps the composition at phone proportions
+        and centres it, so on an iPad the cards frame the logo instead of
+        splaying out to the far edges of a 768–1366pt screen.
         Card size scales with the stage via --card-size.
       */}
-      <div className="relative mx-auto h-full w-full max-w-[430px] [--card-size:136px] md:max-w-[600px] md:[--card-size:172px]">
+      <div
+        aria-hidden
+        className="pointer-events-none absolute inset-y-0 left-1/2 w-full max-w-[430px] -translate-x-1/2 [--card-size:136px] md:max-w-[600px] md:[--card-size:172px]"
+      >
         {CARDS.map((card, i) => (
           <div
             key={card.name}
@@ -173,14 +186,14 @@ export default function RootPage() {
         ))}
       </div>
 
-      {/* Center: icon + subtitle */}
-      <div
-        className="absolute left-1/2 flex -translate-x-1/2 -translate-y-1/2 flex-col items-center"
-        style={{ top: "48%", gap: 10, zIndex: 10 }}
-      >
+      <div className="flex-1" />
+
+      {/* Center: icon + brand */}
+      <div className="relative z-10 flex flex-col items-center" style={{ gap: 10 }}>
+        {/* alt="" because the h1 right below names the brand. */}
         <Image
           src="/icons/icon.svg"
-          alt="araS"
+          alt=""
           width={96}
           height={96}
           priority
@@ -190,15 +203,18 @@ export default function RootPage() {
             boxShadow: "0 8px 28px rgba(55,66,84,0.28)",
           }}
         />
-        <p className="mt-2 w-full text-center text-2xl font-bold whitespace-nowrap text-gray-600 italic md:text-3xl">
-          araS
-        </p>
-        <p className="text-1xl w-full text-center font-bold whitespace-nowrap text-gray-600 italic md:text-xl">
-          個人資產管理工具
-        </p>
+        <h1
+          className="mt-2 flex flex-col items-center font-bold whitespace-nowrap text-gray-600 italic"
+          style={{ gap: 10 }}
+        >
+          <span className="text-2xl md:text-3xl">araS</span>{" "}
+          <span className="text-base md:text-xl">個人資產管理工具</span>
+        </h1>
       </div>
 
-      <LandingButtons />
+      <div className="relative z-20 flex flex-1 flex-col justify-end px-5 pt-8 pb-9">
+        <LandingButtons />
+      </div>
     </main>
   );
 }
