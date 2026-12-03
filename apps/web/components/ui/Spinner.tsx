@@ -1,5 +1,14 @@
-export function Spinner({ size = 14, className = "" }: { size?: number; className?: string }) {
-  return (
+export function Spinner({
+  size = 14,
+  className = "",
+  label,
+}: {
+  size?: number;
+  className?: string;
+  /** Announced to screen readers (role="status") — for spinners that stand in for content, not for ones next to visible "儲存中…" text. */
+  label?: string;
+}) {
+  const svg = (
     <svg
       className={`animate-spin ${className}`}
       width={size}
@@ -15,5 +24,12 @@ export function Spinner({ size = 14, className = "" }: { size?: number; classNam
         d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"
       />
     </svg>
+  );
+  if (!label) return svg;
+  return (
+    <span role="status" className="inline-flex">
+      {svg}
+      <span className="sr-only">{label}</span>
+    </span>
   );
 }

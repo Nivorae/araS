@@ -1,5 +1,6 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
+  AccessibilityInfo,
   ActivityIndicator,
   Image,
   Platform,
@@ -92,6 +93,10 @@ function OAuthPill({
     <Pressable
       onPress={onPress}
       disabled={disabled}
+      accessibilityRole="button"
+      // Named even while the spinner replaces the text.
+      accessibilityLabel={label}
+      accessibilityState={{ disabled, busy: loading }}
       style={({ pressed }) => [
         styles.oauthPill,
         variantStyle,
@@ -103,7 +108,9 @@ function OAuthPill({
       ) : (
         <>
           {icon}
-          <Text style={[styles.oauthText, { color: textColor }]}>{label}</Text>
+          <Text style={[styles.oauthText, { color: textColor }]} maxFontSizeMultiplier={1.5}>
+            {label}
+          </Text>
         </>
       )}
     </Pressable>
@@ -122,6 +129,12 @@ export default function WelcomeScreen() {
 
   const anyBusy = busy !== null || appleBusy;
 
+  // A failed sign-in only shows red text under the buttons; VoiceOver users
+  // would never hear it.
+  useEffect(() => {
+    if (error) AccessibilityInfo.announceForAccessibility(error);
+  }, [error]);
+
   return (
     <View style={styles.root}>
       {/* Background depth cards */}
@@ -132,49 +145,67 @@ export default function WelcomeScreen() {
       <Pressable
         onPress={() => setShowGuide(true)}
         hitSlop={12}
+        accessibilityRole="button"
         accessibilityLabel="這是什麼"
         style={[styles.helpBtn, { top: insets.top + 12 }]}
       >
         <HelpCircle size={20} color="#6b7280" />
       </Pressable>
 
-      {/* Center: icon + title + subtitle */}
-      <View style={[styles.center, { top: height * 0.48 - 96 }]}>
-        <Image source={iconPng} style={[styles.icon, isTablet && styles.iconTablet]} />
-        <Text style={[styles.title, isTablet && styles.titleTablet]}>araS</Text>
-        <Text style={[styles.subtitle, isTablet && styles.subtitleTablet]}>個人資產管理工具</Text>
-      </View>
+      {/* One column instead of two absolutely placed layers, which ran into
+          each other once larger text sizes grew the buttons upward. */}
+      <View style={[styles.column, { paddingTop: insets.top, paddingBottom: insets.bottom + 36 }]}>
+        {/* Holds the logo where it always sat (48% down) and is the first thing
+            to give way when the buttons need the room. */}
+        <View style={{ height: Math.max(0, height * 0.48 - 96 - insets.top), flexShrink: 1 }} />
 
-      {/* Bottom: OAuth login (no separate sign-in / sign-up screens) */}
-      <View style={[styles.buttons, { bottom: insets.bottom + 36 }]}>
-        {/* Apple is native and iOS-only; on Android it has no native flow. */}
-        {Platform.OS === "ios" ? (
+        {/* Center: icon + title + subtitle */}
+        <View style={styles.center}>
+          <Image source={iconPng} style={[styles.icon, isTablet && styles.iconTablet]} />
+          <Text style={[styles.title, isTablet && styles.titleTablet]} maxFontSizeMultiplier={1.3}>
+            araS
+          </Text>
+          <Text
+            style={[styles.subtitle, isTablet && styles.subtitleTablet]}
+            maxFontSizeMultiplier={1.3}
+          >
+            個人資產管理工具
+          </Text>
+        </View>
+
+        <View style={styles.filler} />
+
+        {/* Bottom: OAuth login (no separate sign-in / sign-up screens) */}
+        <View style={styles.buttons}>
+          {/* Apple is native and iOS-only; on Android it has no native flow. */}
+          {Platform.OS === "ios" ? (
+            <OAuthPill
+              variant="apple"
+              icon={<AppleIcon />}
+              label="以 Apple 繼續"
+              loading={appleBusy}
+              disabled={anyBusy}
+              onPress={() => startApple(setError)}
+            />
+          ) : null}
           <OAuthPill
-            variant="apple"
-            icon={<AppleIcon />}
-            label="以 Apple 繼續"
-            loading={appleBusy}
+            variant="google"
+            icon={<GoogleIcon />}
+            label="以 Google 繼續"
+            loading={busy === "oauth_google"}
             disabled={anyBusy}
-            onPress={() => startApple(setError)}
+            onPress={() => start("oauth_google", setError)}
           />
-        ) : null}
-        <OAuthPill
-          variant="google"
-          icon={<GoogleIcon />}
-          label="以 Google 繼續"
-          loading={busy === "oauth_google"}
-          disabled={anyBusy}
-          onPress={() => start("oauth_google", setError)}
-        />
-        <OAuthPill
-          variant="line"
-          icon={<LineIcon />}
-          label="以 LINE 繼續"
-          loading={busy === "oauth_line"}
-          disabled={anyBusy}
-          onPress={() => start("oauth_line", setError)}
-        />
-        {error ? <Text style={styles.error}>{error}</Text> : null}
+          <OAuthPill
+            variant="line"
+            icon={<LineIcon />}
+            label="以 LINE 繼續"
+            loading={busy === "oauth_line"}
+            disabled={anyBusy}
+            onPress={() => start("oauth_line", setError)}
+          />
+          {error ? <Text style={styles.error}>{error}</Text> : null}
+        </View>
       </View>
 
       <OnboardingSheet visible={showGuide} onClose={() => setShowGuide(false)} />
@@ -198,8 +229,11 @@ const styles = StyleSheet.create({
     backgroundColor: "rgba(255,255,255,0.72)",
   },
 
+  // Above the background cards; the help button (zIndex 20) stays above it.
+  column: { flex: 1, zIndex: 10 },
   // Center block
-  center: { position: "absolute", left: 0, right: 0, alignItems: "center", zIndex: 10 },
+  center: { alignItems: "center", flexShrink: 0 },
+  filler: { flex: 1, minHeight: 16 },
   icon: {
     width: 96,
     height: 96,
@@ -232,13 +266,9 @@ const styles = StyleSheet.create({
 
   // Buttons
   buttons: {
-    position: "absolute",
-    left: 0,
-    right: 0,
     alignItems: "center",
     gap: 12,
     paddingHorizontal: 24,
-    zIndex: 20,
   },
   oauthPill: {
     minWidth: 240,

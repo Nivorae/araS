@@ -26,7 +26,35 @@ const SCOPE = (process.env.EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY ?? "unset").replace
   "_"
 );
 
-const scoped = (key: string) => `${key}__${SCOPE}`;
+// The token never leaves this phone: THIS_DEVICE_ONLY keeps it out of backups
+// and off any device restored from one (the default class, WHEN_UNLOCKED,
+// travels with both). AFTER_FIRST_UNLOCK rather than WHEN_UNLOCKED because
+// Clerk reads the token before every request it sends — including a session
+// refresh that fires just after the screen locks — and a failed read there
+// clears the token below, which signs the user out.
+const OPTIONS: SecureStore.SecureStoreOptions = {
+  keychainAccessible: SecureStore.AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY,
+};
+
+// Writing to an existing keychain item only replaces its value, never its
+// accessibility class, so a token saved under the default class is moved to a
+// new key on first read instead of being overwritten in place.
+const scoped = (key: string) => `${key}__${SCOPE}__device`;
+const legacyScoped = (key: string) => `${key}__${SCOPE}`;
+
+async function moveLegacyToken(key: string): Promise<string | null> {
+  const legacy = await SecureStore.getItemAsync(legacyScoped(key));
+  if (legacy === null) return null;
+  await SecureStore.setItemAsync(scoped(key), legacy, OPTIONS);
+  await SecureStore.deleteItemAsync(legacyScoped(key)).catch(() => {});
+  return legacy;
+}
+
+async function deleteToken(key: string): Promise<void> {
+  await Promise.all(
+    [scoped(key), legacyScoped(key)].map((k) => SecureStore.deleteItemAsync(k).catch(() => {}))
+  );
+}
 
 // One-time cleanup of the pre-scoping entry so a stale credential for another
 // instance does not sit in the keychain indefinitely. Best effort: failing to
@@ -39,17 +67,17 @@ void SecureStore.deleteItemAsync("__clerk_client_jwt").catch(() => {});
 export const tokenCache: TokenCache = {
   async getToken(key: string) {
     try {
-      return await SecureStore.getItemAsync(scoped(key));
+      return (await SecureStore.getItemAsync(scoped(key), OPTIONS)) ?? (await moveLegacyToken(key));
     } catch {
       // If the stored item is corrupt, clear it so the user can re-auth cleanly.
-      await SecureStore.deleteItemAsync(scoped(key)).catch(() => {});
+      await deleteToken(key);
       return null;
     }
   },
   async saveToken(key: string, value: string) {
-    return SecureStore.setItemAsync(scoped(key), value);
+    return SecureStore.setItemAsync(scoped(key), value, OPTIONS);
   },
   clearToken(key: string) {
-    void SecureStore.deleteItemAsync(scoped(key)).catch(() => {});
+    void deleteToken(key);
   },
 };

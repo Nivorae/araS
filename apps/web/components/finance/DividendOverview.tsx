@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import type { DividendSummary } from "@repo/shared";
 import { api } from "../../lib/api-client";
 
-// Embedded as the 股息 tab on 投資損益 (apps/web/app/(finance)/transactions/page.tsx),
+// Embedded as the 股息 tab on 投資損益 (apps/web/app/(app)/(finance)/transactions/page.tsx),
 // alongside 走勢/配置 — mirrors apps/mobile/components/DividendOverview.tsx.
 export function DividendOverview({ onSelectEntry }: { onSelectEntry?: (entryId: string) => void }) {
   const [summary, setSummary] = useState<DividendSummary | null>(null);

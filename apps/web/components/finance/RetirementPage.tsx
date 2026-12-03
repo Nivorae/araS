@@ -1,17 +1,9 @@
 "use client";
 
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useId, useMemo } from "react";
+import dynamic from "next/dynamic";
 import { useAuth } from "@clerk/nextjs";
-import {
-  AreaChart,
-  Area,
-  CartesianGrid,
-  XAxis,
-  YAxis,
-  Tooltip,
-  ReferenceLine,
-  ResponsiveContainer,
-} from "recharts";
+import { useShallow } from "zustand/react/shallow";
 import {
   Target,
   TrendingUp,
@@ -25,6 +17,8 @@ import {
 } from "lucide-react";
 import { useFinanceStore } from "../../store/useFinanceStore";
 import { useIsPremium } from "../../hooks/useIsPremium";
+import { usePremiumGate } from "../../hooks/usePremiumGate";
+import { scrollBehavior } from "../../hooks/reducedMotion";
 import { promptMobileApp } from "../../lib/mobileAppPrompt";
 import { getAccountItem, setAccountItem } from "../../lib/accountStorage";
 import {
@@ -32,7 +26,6 @@ import {
   STORAGE_KEY,
   fmtNtd,
   fmtWan,
-  fmtY,
   niceMax,
   sanitizeParams,
   type ModalContent,
@@ -42,6 +35,12 @@ import { FitText } from "../ui/FitText";
 import { InfoModal } from "./retirement/InfoModal";
 import { ModeToggle, useModeTransition, type PlanMode } from "./retirement/ModeSwitch";
 import { SalaryCalculator, useSalary } from "./retirement/SalaryCalculator";
+
+// recharts is most of this page's weight and the chart sits far below the fold.
+const ProjectionChart = dynamic(
+  () => import("./retirement/ProjectionChart").then((m) => m.ProjectionChart),
+  { ssr: false, loading: () => <div style={{ height: 220 }} /> }
+);
 
 /** Non-finite values (NaN from a bad entry) would poison every total and chart point. */
 const fin = (n: number) => (Number.isFinite(n) ? n : 0);
@@ -87,6 +86,7 @@ function NumberInput({
   prefix?: string;
 }) {
   const [str, setStr] = useState(String(value));
+  const id = useId();
 
   useEffect(() => {
     setStr(String(value));
@@ -94,10 +94,13 @@ function NumberInput({
 
   return (
     <div className="flex items-center justify-between border-b border-[#f2f2f7] py-2 last:border-0">
-      <label className="text-[13px] text-[#8e8e93]">{label}</label>
+      <label htmlFor={id} className="text-[13px] text-[#8e8e93]">
+        {label}
+      </label>
       <div className="flex items-center gap-1">
         {prefix && <span className="text-[13px] text-[#8e8e93]">{prefix}</span>}
         <input
+          id={id}
           type="number"
           value={str}
           min={min}
@@ -111,7 +114,7 @@ function NumberInput({
           onBlur={() => {
             if (isNaN(parseFloat(str))) setStr(String(value));
           }}
-          className="w-24 [appearance:textfield] bg-transparent text-right text-[14px] font-medium text-[#1c1c1e] outline-none [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+          className="w-24 [appearance:textfield] bg-transparent text-right text-[16px] font-medium text-[#1c1c1e] outline-none [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
         />
         {suffix && <span className="ml-0.5 text-[13px] text-[#8e8e93]">{suffix}</span>}
       </div>
@@ -214,7 +217,7 @@ function AgeSelect({
           id={id}
           value={value}
           onChange={(e) => onChange(parseInt(e.target.value, 10))}
-          className="cursor-pointer appearance-none bg-transparent text-right text-[14px] font-medium text-[#1c1c1e] outline-none"
+          className="cursor-pointer appearance-none bg-transparent text-right text-[16px] font-medium text-[#1c1c1e] outline-none"
         >
           {options.map((n) => (
             <option key={n} value={n}>
@@ -264,9 +267,12 @@ function SectionCard({ title, children }: { title: string; children: React.React
 // ── Main Component ────────────────────────────────────────────────────────────
 
 export function RetirementPage() {
-  const { entries, fetchAll } = useFinanceStore();
+  const { entries, fetchAll } = useFinanceStore(
+    useShallow((s) => ({ entries: s.entries, fetchAll: s.fetchAll }))
+  );
   const { userId } = useAuth();
-  const { isPremium, loading: premiumLoading } = useIsPremium();
+  const premium = useIsPremium();
+  const premiumGate = usePremiumGate(premium);
   const { selected, mode, style: modeStyle, select } = useModeTransition("retirement");
   const salary = useSalary();
   const [params, setParams] = useState<Params>(DEFAULTS);
@@ -305,16 +311,23 @@ export function RetirementPage() {
     if (initialized && userId) setAccountItem(STORAGE_KEY, userId, JSON.stringify(params));
   }, [params, initialized, userId]);
 
-  // 理財規劃是 Premium 功能：免費帳號提示下載手機版（web 沒有付費頁），停在退休計劃。
   // Every mode switch starts the new mode from the top of the page.
+  const switchMode = (next: PlanMode) => {
+    window.scrollTo({ top: 0, behavior: scrollBehavior() });
+    select(next);
+  };
+
+  // 理財規劃是 Premium 功能：免費帳號提示下載手機版（web 沒有付費頁），停在退休計劃。
+  // A tap before the Premium check answers waits for it rather than being lost.
   const selectMode = (next: PlanMode) => {
-    if (next === "finance" && !isPremium) {
-      if (!premiumLoading)
-        promptMobileApp("理財規劃是 Premium 功能，如果要使用該功能，請下載手機版本。");
+    if (next === "finance" && !premium.isPremium) {
+      premiumGate.run(
+        () => switchMode("finance"),
+        () => promptMobileApp("理財規劃是 Premium 功能，如果要使用該功能，請下載手機版本。")
+      );
       return;
     }
-    window.scrollTo({ top: 0, behavior: "smooth" });
-    select(next);
+    switchMode(next);
   };
 
   function setParam<K extends keyof Params>(key: K, value: Params[K]) {
@@ -564,14 +577,17 @@ export function RetirementPage() {
     [calcs, params, netAssets, totalInvestment]
   );
 
-  // Derived colors
+  // Derived colors. The pale #C7C7D4 fill is fine for the piggy, but as text on
+  // the page background it is 1.5:1 — the percentage uses a readable grey.
   const goalColor = calcs.goalPct >= 70 ? "#ff9500" : calcs.goalPct >= 30 ? "#66788E" : "#C7C7D4";
+  const goalTextColor = goalColor === "#C7C7D4" ? "#6e6e73" : goalColor;
   const fiColor =
     calcs.fiAge !== null && calcs.fiAge <= params.retirementAge ? "#ff9500" : "#ff3b30";
   const coverageColor =
     calcs.passiveCoverage >= 100 ? "#ff9500" : calcs.passiveCoverage >= 50 ? "#000000" : "#ffffff";
-  // coverageColor is white below 50% — readable on the grey metric card, but
-  // invisible on the white 動態追蹤 card, so those spots swap in dark/grey.
+  // coverageColor (mobile's scale) is white below 50%, which is invisible on the
+  // white 動態追蹤 card, so those spots swap in dark/grey. The grey metric card
+  // above uses dark text throughout.
   const coverageTextOnWhite = coverageColor === "#ffffff" ? "#1c1c1e" : coverageColor;
   const coverageBarOnWhite = coverageColor === "#ffffff" ? "#C7C7D4" : coverageColor;
 
@@ -603,7 +619,7 @@ export function RetirementPage() {
               </button>
 
               <div className="text-center">
-                <p className="text-[20px] font-bold" style={{ color: goalColor }}>
+                <p className="text-[20px] font-bold" style={{ color: goalTextColor }}>
                   {calcs.goalPct.toFixed(1)}%
                 </p>
                 <p className="text-[12px] text-[#8e8e93]">目標達成率</p>
@@ -635,7 +651,11 @@ export function RetirementPage() {
           )}
         </div>
 
-        <ModeToggle value={selected} onChange={selectMode} />
+        <ModeToggle
+          value={selected}
+          onChange={selectMode}
+          busyValue={premiumGate.waiting ? "finance" : null}
+        />
 
         <div style={modeStyle}>
           {mode === "finance" ? (
@@ -658,7 +678,7 @@ export function RetirementPage() {
                   sub={`${params.swr}% SWR 法則`}
                   color="white"
                   bg="#0e1424"
-                  labelColor="rgba(255,255,255,0.45)"
+                  labelColor="rgba(255,255,255,0.75)"
                   iconColor="rgba(255,255,255,0.25)"
                   icon={Target}
                   onClick={() => setOpenModal("target")}
@@ -687,20 +707,23 @@ export function RetirementPage() {
                   }
                   color={fiColor}
                   bg="#374254"
-                  labelColor="rgba(255,255,255,0.45)"
+                  labelColor="rgba(255,255,255,0.75)"
                   iconColor="rgba(255,255,255,0.25)"
                   icon={Calendar}
                   index={2}
                   onClick={() => setOpenModal("fi")}
                 />
-                {/* Bottom-right: light gray — supporting metric */}
+                {/* Bottom-right: light gray — supporting metric. Dark text only:
+                    white or orange on #C7C7D4 is under 2:1. */}
                 <MetricCard
                   label="被動收入覆蓋"
                   value={calcs.passiveCoverage.toFixed(1)}
                   unit="%"
                   sub={`月 ${fmtWan(calcs.monthlyPassive)} 元`}
-                  color={coverageColor}
+                  color="#1c1c1e"
                   bg="#C7C7D4"
+                  labelColor="#3a3a3c"
+                  iconColor="#3a3a3c"
                   icon={TrendingUp}
                   index={3}
                   onClick={() => setOpenModal("passive")}
@@ -710,6 +733,8 @@ export function RetirementPage() {
               {/* 1. 參數設定 (collapsible) */}
               <div className="overflow-hidden rounded-2xl bg-white shadow-sm">
                 <button
+                  type="button"
+                  aria-expanded={showParams}
                   onClick={() => setShowParams((v) => !v)}
                   className="flex w-full cursor-pointer items-center justify-between px-4 py-4"
                 >
@@ -892,114 +917,16 @@ export function RetirementPage() {
               <div className="rounded-2xl bg-white px-4 py-4 shadow-sm">
                 <p className="mb-1 text-[15px] font-semibold text-[#1c1c1e]">資產成長趨勢圖</p>
                 <p className="mb-3 text-[12px] text-[#8e8e93]">三種報酬情境下的資產路徑</p>
-                <ResponsiveContainer width="100%" height={220}>
-                  <AreaChart data={projData} margin={{ top: 20, right: 16, left: 0, bottom: 0 }}>
-                    <defs>
-                      <linearGradient id="rGradBase" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="0%" stopColor="#374254" stopOpacity={0.18} />
-                        <stop offset="100%" stopColor="#374254" stopOpacity={0} />
-                      </linearGradient>
-                      <linearGradient id="rGradOpt" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="0%" stopColor="#0e1424" stopOpacity={0.1} />
-                        <stop offset="100%" stopColor="#0e1424" stopOpacity={0} />
-                      </linearGradient>
-                      <linearGradient id="rGradCons" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="0%" stopColor="#ff9500" stopOpacity={0.1} />
-                        <stop offset="100%" stopColor="#ff9500" stopOpacity={0} />
-                      </linearGradient>
-                    </defs>
-                    <CartesianGrid vertical={false} stroke="#f2f2f7" />
-                    <XAxis
-                      dataKey="age"
-                      ticks={xTicks}
-                      tick={{ fontSize: 11, fill: "#8e8e93" }}
-                      axisLine={false}
-                      tickLine={false}
-                    />
-                    <YAxis
-                      domain={[0, yMax]}
-                      ticks={yTicks}
-                      tickFormatter={fmtY}
-                      tick={{ fontSize: 11, fill: "#8e8e93" }}
-                      axisLine={false}
-                      tickLine={false}
-                      width={44}
-                    />
-                    <Tooltip
-                      content={({ active, payload, label }) => {
-                        if (!active || !payload?.length) return null;
-                        const age = label as number;
-                        const year = currentYear + (age - params.currentAge);
-                        return (
-                          <div className="rounded-xl border border-[#e5e5ea] bg-white px-3 py-2 text-[12px] shadow-md">
-                            <p className="mb-1 font-semibold text-[#1c1c1e]">
-                              {age}歲 ({year})
-                            </p>
-                            {payload.map((p) => (
-                              <p key={p.name} style={{ color: p.color as string }}>
-                                {p.name}：NT$ {fmtWan(p.value as number)}
-                              </p>
-                            ))}
-                          </div>
-                        );
-                      }}
-                    />
-                    {calcs.tt > 0 && (
-                      <ReferenceLine
-                        y={calcs.tt}
-                        stroke="#0e1424"
-                        strokeDasharray="4 3"
-                        label={{
-                          value: "目標",
-                          position: "insideTopRight",
-                          fill: "#0e1424",
-                          fontSize: 10,
-                        }}
-                      />
-                    )}
-                    <ReferenceLine
-                      x={params.retirementAge}
-                      stroke="#ff9500"
-                      strokeDasharray="4 3"
-                      label={{
-                        value: "退休",
-                        position: "top",
-                        fill: "#ff9500",
-                        fontSize: 10,
-                      }}
-                    />
-                    <Area
-                      type="linear"
-                      dataKey="cons"
-                      isAnimationActive={false}
-                      stroke="#ff9500"
-                      strokeWidth={1}
-                      fill="url(#rGradCons)"
-                      dot={false}
-                      name="保守"
-                    />
-                    <Area
-                      type="linear"
-                      dataKey="opt"
-                      isAnimationActive={false}
-                      stroke="#0e1424"
-                      strokeWidth={1}
-                      fill="url(#rGradOpt)"
-                      dot={false}
-                      name="樂觀"
-                    />
-                    <Area
-                      type="linear"
-                      dataKey="base"
-                      isAnimationActive={false}
-                      stroke="#374254"
-                      strokeWidth={2}
-                      fill="url(#rGradBase)"
-                      dot={false}
-                      name="基準"
-                    />
-                  </AreaChart>
-                </ResponsiveContainer>
+                <ProjectionChart
+                  data={projData}
+                  xTicks={xTicks}
+                  yMax={yMax}
+                  yTicks={yTicks}
+                  target={calcs.tt}
+                  retirementAge={params.retirementAge}
+                  currentAge={params.currentAge}
+                  currentYear={currentYear}
+                />
                 <div className="mt-2 flex justify-center gap-4">
                   {(
                     [
@@ -1024,12 +951,15 @@ export function RetirementPage() {
 
                 <div className="mb-4">
                   <div className="mb-1 flex justify-between">
-                    <label className="text-[13px] text-[#8e8e93]">年化報酬率</label>
+                    <label htmlFor="sens-rate" className="text-[13px] text-[#8e8e93]">
+                      年化報酬率
+                    </label>
                     <span className="text-[13px] font-semibold text-[#1c1c1e]">
                       {sensRate.toFixed(1)}%
                     </span>
                   </div>
                   <input
+                    id="sens-rate"
                     type="range"
                     min={1}
                     max={15}
@@ -1046,10 +976,13 @@ export function RetirementPage() {
 
                 <div className="mb-3">
                   <div className="mb-1 flex justify-between">
-                    <label className="text-[13px] text-[#8e8e93]">退休年齡</label>
+                    <label htmlFor="sens-age" className="text-[13px] text-[#8e8e93]">
+                      退休年齡
+                    </label>
                     <span className="text-[13px] font-semibold text-[#1c1c1e]">{sensAge} 歲</span>
                   </div>
                   <input
+                    id="sens-age"
                     type="range"
                     min={40}
                     max={75}
@@ -1171,6 +1104,8 @@ export function RetirementPage() {
               {/* 7. 退休金流排程表 (collapsible) */}
               <div className="overflow-hidden rounded-2xl bg-white shadow-sm">
                 <button
+                  type="button"
+                  aria-expanded={showSchedule}
                   onClick={() => setShowSchedule((v) => !v)}
                   className="flex w-full items-center justify-between px-4 py-4"
                 >

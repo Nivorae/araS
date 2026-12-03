@@ -1,69 +1,83 @@
 import "@testing-library/jest-dom";
+import type { MouseEvent, ReactNode } from "react";
 import { render, screen, fireEvent } from "@testing-library/react";
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { LandingButtons } from "../../app/welcome/landing-buttons";
+import { LandingButtons } from "../../app/(app)/welcome/landing-buttons";
 
-const mockPush = vi.fn();
+const mockNavigate = vi.fn();
 
-vi.mock("next/navigation", () => ({
-  useRouter: () => ({ push: mockPush }),
+// Stands in for next/link: runs the component's onClick first, then navigates
+// unless that handler called preventDefault — the order next/link uses.
+vi.mock("next/link", () => ({
+  default: ({
+    href,
+    onClick,
+    children,
+    ...rest
+  }: {
+    href: string;
+    onClick?: (e: MouseEvent<HTMLAnchorElement>) => void;
+    children: ReactNode;
+    [key: string]: unknown;
+  }) => (
+    <a
+      href={href}
+      {...rest}
+      onClick={(e) => {
+        onClick?.(e);
+        if (e.defaultPrevented) return;
+        e.preventDefault();
+        mockNavigate(href);
+      }}
+    >
+      {children}
+    </a>
+  ),
 }));
 
 describe("LandingButtons", () => {
   beforeEach(() => {
-    mockPush.mockClear();
+    mockNavigate.mockClear();
   });
 
-  it("renders 登入 button", () => {
+  it.each([
+    ["登入", "/sign-in"],
+    ["註冊", "/sign-up"],
+    ["訪客", "/assets"],
+  ])("renders %s as a link to %s", (name, href) => {
     render(<LandingButtons />);
-    expect(screen.getByRole("button", { name: "登入" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name })).toHaveAttribute("href", href);
   });
 
-  it("renders 註冊 button", () => {
+  it("navigates and shows the loading label on the clicked link", () => {
     render(<LandingButtons />);
-    expect(screen.getByRole("button", { name: "註冊" })).toBeInTheDocument();
-  });
-
-  it("renders 訪客 button", () => {
-    render(<LandingButtons />);
-    expect(screen.getByRole("button", { name: "訪客" })).toBeInTheDocument();
-  });
-
-  it("navigates to /sign-in when 登入 is clicked", () => {
-    render(<LandingButtons />);
-    fireEvent.click(screen.getByRole("button", { name: "登入" }));
-    expect(mockPush).toHaveBeenCalledWith("/sign-in");
-  });
-
-  it("navigates to /sign-up when 註冊 is clicked", () => {
-    render(<LandingButtons />);
-    fireEvent.click(screen.getByRole("button", { name: "註冊" }));
-    expect(mockPush).toHaveBeenCalledWith("/sign-up");
-  });
-
-  it("navigates to /assets when 訪客 is clicked", () => {
-    render(<LandingButtons />);
-    fireEvent.click(screen.getByRole("button", { name: "訪客" }));
-    expect(mockPush).toHaveBeenCalledWith("/assets");
-  });
-
-  it("disables all buttons after one is clicked", () => {
-    render(<LandingButtons />);
-    fireEvent.click(screen.getByRole("button", { name: "登入" }));
-    screen.getAllByRole("button").forEach((btn) => expect(btn).toBeDisabled());
-  });
-
-  it("does not trigger a second navigation when buttons are disabled", () => {
-    render(<LandingButtons />);
-    fireEvent.click(screen.getByRole("button", { name: "登入" }));
-    // All buttons are now disabled — clicking a second one must not push again
-    fireEvent.click(screen.getAllByRole("button")[1]!);
-    expect(mockPush).toHaveBeenCalledTimes(1);
-  });
-
-  it("shows sr-only loading label on the clicked button", () => {
-    render(<LandingButtons />);
-    fireEvent.click(screen.getByRole("button", { name: "登入" }));
+    fireEvent.click(screen.getByRole("link", { name: "登入" }));
+    expect(mockNavigate).toHaveBeenCalledWith("/sign-in");
     expect(screen.getByText("登入中")).toBeInTheDocument();
+  });
+
+  it("marks every link disabled once one is followed", () => {
+    render(<LandingButtons />);
+    fireEvent.click(screen.getByRole("link", { name: "註冊" }));
+    screen
+      .getAllByRole("link")
+      .forEach((link) => expect(link).toHaveAttribute("aria-disabled", "true"));
+  });
+
+  it("ignores a second tap while the first navigation loads", () => {
+    render(<LandingButtons />);
+    fireEvent.click(screen.getByRole("link", { name: "登入" }));
+    fireEvent.click(screen.getByRole("link", { name: "訪客" }));
+    expect(mockNavigate).toHaveBeenCalledTimes(1);
+    expect(mockNavigate).toHaveBeenCalledWith("/sign-in");
+  });
+
+  it("leaves the page usable after a modified click (opened in a new tab)", () => {
+    render(<LandingButtons />);
+    fireEvent.click(screen.getByRole("link", { name: "註冊" }), { metaKey: true });
+    expect(screen.queryByText("註冊中")).not.toBeInTheDocument();
+    screen
+      .getAllByRole("link")
+      .forEach((link) => expect(link).not.toHaveAttribute("aria-disabled"));
   });
 });

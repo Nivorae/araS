@@ -4,6 +4,7 @@ import { CreateLoanSchema } from "@repo/shared";
 import { loansService } from "@/services/loans.service";
 import { EntryLimitError } from "@/services/entries.service";
 import { ok, err, handleError } from "@/lib/api-response";
+import { readJson } from "@/lib/read-json";
 import { logSecurityEvent } from "@/lib/security-log";
 
 export async function POST(req: NextRequest) {
@@ -13,7 +14,7 @@ export async function POST(req: NextRequest) {
       logSecurityEvent({ type: "auth_fail", resource: "/api/loans" });
       return err("UNAUTHORIZED", "Authentication required", 401);
     }
-    const data = CreateLoanSchema.parse(await req.json());
+    const data = CreateLoanSchema.parse(await readJson(req));
     const result = await loansService.create(data, userId);
     return ok(result, 201);
   } catch (e) {

@@ -17,7 +17,9 @@ import type {
   NetWorthRange,
   NetWorthHistory,
   TransferEntry,
+  TransferResult,
 } from "@repo/shared";
+import { apiRequest, errorMessage } from "@/lib/api-client";
 
 function uuid() {
   return crypto.randomUUID();
@@ -27,20 +29,11 @@ function now() {
   return new Date().toISOString();
 }
 
-async function apiFetch<T>(url: string, options?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
-    headers: { "Content-Type": "application/json" },
-    ...options,
-  });
-  const json = await res.json();
-  if (!json.success) {
-    // Keep the envelope's error code (e.g. ENTRY_LIMIT_REACHED) so callers can
-    // branch on it instead of matching message text.
-    throw Object.assign(new Error(json.error?.message ?? "API error"), {
-      code: json.error?.code as string | undefined,
-    });
-  }
-  return json.data as T;
+// Failures throw an ApiError carrying the envelope's code (e.g.
+// ENTRY_LIMIT_REACHED) so callers can branch on it instead of matching message
+// text, and a zh-TW message even when the body was an HTML error page.
+function apiFetch<T>(url: string, options?: RequestInit): Promise<T> {
+  return apiRequest<T>(url, { headers: { "Content-Type": "application/json" }, ...options });
 }
 
 // PUT /api/entries/:id returns the bare Entry row — no `units`, `loan` or
@@ -163,6 +156,10 @@ export const useFinanceStore = create<FinanceState>()((set, get) => ({
           transactions: demo.transactions as typeof s.transactions,
           portfolio: demo.portfolio as typeof s.portfolio,
           valueSnapshots: snapshots,
+          // Leaving an account: its chart points must not show under demo data.
+          ...(s.isGuest
+            ? {}
+            : { netWorthHistory: {}, netWorthHistoryEpoch: s.netWorthHistoryEpoch + 1 }),
           isGuest: true,
           loading: false,
           error: null,
@@ -178,35 +175,33 @@ export const useFinanceStore = create<FinanceState>()((set, get) => ({
       isGuest: false,
       loading: s.lastFetchedAt === null || s.isGuest,
       error: null,
+      // Leaving guest mode: neither the demo entries nor the guest's empty
+      // chart cache may stand in for the account's own data.
+      ...(s.isGuest
+        ? { entries: [], netWorthHistory: {}, netWorthHistoryEpoch: s.netWorthHistoryEpoch + 1 }
+        : {}),
     }));
     try {
-      const [entries, portfolio] = await Promise.all([
-        apiFetch<Entry[]>("/api/entries"),
-        apiFetch<PortfolioItem[]>("/api/portfolio"),
-      ]);
-      await apiFetch<{ created: number }>("/api/recurrences/process", { method: "POST" });
-      const [recurrences, updatedTransactions] = await Promise.all([
-        apiFetch<Recurrence[]>("/api/recurrences"),
-        apiFetch<Transaction[]>("/api/transactions"),
-      ]);
-      set((s) => {
-        const snapshots =
+      const entries = await apiFetch<Entry[]>("/api/entries");
+      set((s) => ({
+        entries,
+        valueSnapshots:
           s.valueSnapshots.length === 0 && entries.length > 0
             ? [makeSnapshot(entries)]
-            : s.valueSnapshots;
-        return {
-          entries,
-          transactions: updatedTransactions,
-          portfolio,
-          recurrences,
-          valueSnapshots: snapshots,
-          loading: false,
-          lastFetchedAt: Date.now(),
-        };
-      });
+            : s.valueSnapshots,
+        loading: false,
+        lastFetchedAt: Date.now(),
+      }));
     } catch (e) {
-      set({ loading: false, error: e instanceof Error ? e.message : "Failed to fetch data" });
+      set({ loading: false, error: errorMessage(e, "讀取資料失敗") });
+      return;
     }
+    // Posts any recurring transactions that came due. It doesn't touch entry
+    // balances and no web screen lists transactions, portfolio or recurrences,
+    // so the first paint no longer waits on it (or fetches those lists).
+    void apiFetch<{ created: number }>("/api/recurrences/process", { method: "POST" }).catch(
+      () => {}
+    );
   },
 
   // Unconditional re-fetch of entries, bypassing fetchAll's cache guard.
@@ -321,9 +316,17 @@ export const useFinanceStore = create<FinanceState>()((set, get) => ({
 
   updateEntry: async (id, data) => {
     if (get().isGuest) {
+      // `delta` (an added record) moves the balance; it isn't an Entry field.
+      const { delta, ...fields } = data;
       set((s) => ({
         entries: s.entries.map((e) =>
-          e.id === id ? ({ ...e, ...data } as (typeof s.entries)[0]) : e
+          e.id === id
+            ? ({
+                ...e,
+                ...fields,
+                ...(delta !== undefined ? { value: e.value + delta } : {}),
+              } as (typeof s.entries)[0])
+            : e
         ),
       }));
       return;
@@ -364,14 +367,27 @@ export const useFinanceStore = create<FinanceState>()((set, get) => ({
 
   transferEntry: async (data) => {
     if (get().isGuest) {
+      // Same rules as EntriesService.transfer: a 負債 balance is what's owed,
+      // so paying into one lowers it and drawing from one raises it.
+      const from = get().entries.find((e) => e.id === data.fromEntryId);
+      const to = get().entries.find((e) => e.id === data.toEntryId);
+      if (!from || !to) return;
+      const fee = data.fee ?? 0;
+      const inflow = (e: Entry) => (e.topCategory === "負債" ? -1 : 1);
+      const fromValue = from.value - inflow(from) * (data.amount + fee);
+      const toValue = to.value + inflow(to) * data.amount;
+      if (fromValue < 0) {
+        throw Object.assign(new Error("來源項目餘額不足"), { code: "INSUFFICIENT_BALANCE" });
+      }
+      if (toValue < 0) {
+        throw Object.assign(new Error(`還款金額超過「${to.name}」的剩餘負債`), {
+          code: "INVALID_TRANSFER",
+        });
+      }
       set((s) => {
-        const from = s.entries.find((e) => e.id === data.fromEntryId);
-        const to = s.entries.find((e) => e.id === data.toEntryId);
-        if (!from || !to) return s;
-        const fee = data.fee ?? 0;
         const newEntries = s.entries.map((e) => {
-          if (e.id === from.id) return { ...e, value: e.value - data.amount - fee };
-          if (e.id === to.id) return { ...e, value: e.value + data.amount };
+          if (e.id === from.id) return { ...e, value: fromValue };
+          if (e.id === to.id) return { ...e, value: toValue };
           return e;
         });
         return {
@@ -382,28 +398,24 @@ export const useFinanceStore = create<FinanceState>()((set, get) => ({
       return;
     }
 
-    // Not routed through apiFetch — the caller needs the error `code`
-    // (e.g. INSUFFICIENT_BALANCE) to show a specific message, and
-    // apiFetch's thrown Error only carries the message text.
-    const res = await fetch("/api/entries/transfer", {
+    // The response carries both updated entries. Merging them instead of
+    // re-reading the list means a failed read-back can no longer report a
+    // transfer that went through as failed — inviting a duplicate retry.
+    const { from, to } = await apiFetch<TransferResult>("/api/entries/transfer", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
       body: JSON.stringify(data),
     });
-    const json = await res.json();
-    if (!json.success) {
-      throw Object.assign(new Error(json.error?.message ?? "轉帳失敗"), {
-        code: json.error?.code as string | undefined,
-      });
-    }
-
-    const entries = await apiFetch<Entry[]>("/api/entries");
-    set((s) => ({
-      entries,
-      valueSnapshots: [...s.valueSnapshots, makeSnapshot(entries)],
-      netWorthHistory: {},
-      netWorthHistoryEpoch: s.netWorthHistoryEpoch + 1,
-    }));
+    set((s) => {
+      const entries = s.entries.map((e) =>
+        e.id === from.id ? mergeEntry(e, from) : e.id === to.id ? mergeEntry(e, to) : e
+      );
+      return {
+        entries,
+        valueSnapshots: [...s.valueSnapshots, makeSnapshot(entries)],
+        netWorthHistory: {},
+        netWorthHistoryEpoch: s.netWorthHistoryEpoch + 1,
+      };
+    });
   },
 
   addTransaction: async (data) => {

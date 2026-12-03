@@ -55,6 +55,9 @@ export function DividendForm({
   const [note, setNote] = useState("");
   const [fxRate, setFxRate] = useState(1);
   const [fxLoading, setFxLoading] = useState(false);
+  // The quote or FX lookup failed: a per-share amount can't be converted, and
+  // booking it at rate 1 would record US$150 as NT$150.
+  const [fxFailed, setFxFailed] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -91,6 +94,7 @@ export function DividendForm({
   useEffect(() => {
     // 編輯模式的金額欄位本來就是 TWD（讀回來的 amount 已換算過），不需要匯率，
     // 也就不該讓 fxLoading 擋住儲存。
+    setFxFailed(false);
     if (!open || isTWD || isEdit) {
       setFxRate(1);
       setFxLoading(false);
@@ -101,21 +105,24 @@ export function DividendForm({
     (async () => {
       try {
         const symbol = buildYfSymbol(subCategory, stockCode);
-        if (!symbol) return;
+        if (!symbol) throw new Error("no symbol");
         const quoteRes = await fetch(`/api/stocks/price?symbol=${encodeURIComponent(symbol)}`);
-        const quote = await quoteRes.json();
-        const currency = quote?.currency ?? "TWD";
-        if (currency === "TWD") {
+        const quote = quoteRes.ok ? await quoteRes.json() : null;
+        // A failed quote says nothing about the currency — don't assume TWD.
+        if (typeof quote?.currency !== "string") throw new Error("no quote");
+        if (quote.currency === "TWD") {
           if (active) setFxRate(1);
           return;
         }
         const fxRes = await fetch(
-          `/api/stocks/price?symbol=${encodeURIComponent(`${currency}TWD=X`)}`
+          `/api/stocks/price?symbol=${encodeURIComponent(`${quote.currency}TWD=X`)}`
         );
-        const fx = await fxRes.json();
-        if (active && typeof fx?.price === "number" && fx.price > 0) setFxRate(fx.price);
+        const fx = fxRes.ok ? await fxRes.json() : null;
+        if (!(typeof fx?.price === "number" && fx.price > 0)) throw new Error("no fx");
+        if (active) setFxRate(fx.price);
       } catch {
-        // 抓不到匯率就維持 1，並在畫面上提示使用者改用「依總金額」輸入 TWD。
+        // 抓不到匯率：每股模式無法換算，提示改用「依總金額」輸入 TWD。
+        if (active) setFxFailed(true);
       } finally {
         if (active) setFxLoading(false);
       }
@@ -158,6 +165,10 @@ export function DividendForm({
       setError("匯率讀取中，請稍候");
       return;
     }
+    if (mode !== "amount" && fxFailed) {
+      setError("無法取得匯率，請改用「依總金額」直接輸入台幣金額");
+      return;
+    }
     const roundedAmount = Math.round(amountTWD * 100) / 100;
     if (roundedAmount <= 0) {
       setError("請輸入大於 0 的股利金額");
@@ -183,7 +194,8 @@ export function DividendForm({
         const json = await res.json();
         if (!json.success) throw new Error(json.error?.message ?? "更新失敗，請重試");
         // 後端是「整筆沖銷再重放」，入帳帳戶與金額都可能變，Entry.value 一定要重抓。
-        await refreshEntries();
+        // Already saved: a failed read-back must not read as a failed save.
+        await refreshEntries().catch(() => {});
         onSaved();
         onClose();
       } catch (e) {
@@ -222,7 +234,8 @@ export function DividendForm({
         throw new Error(json.error?.message ?? "儲存失敗，請重試");
       }
       // 入帳會改動 Entry.value，所以重抓一次讓詳情頁的金額同步。
-      await refreshEntries();
+      // Already saved: a failed read-back must not read as a failed save.
+      await refreshEntries().catch(() => {});
       onSaved();
       onClose();
     } catch (e) {
@@ -287,6 +300,7 @@ export function DividendForm({
               每股股利{isTWD ? "（TWD）" : "（報價幣別）"}
             </label>
             <input
+              aria-label="每股股利"
               type="number"
               value={perShareStr}
               onChange={(e) => {
@@ -294,10 +308,11 @@ export function DividendForm({
                 setError(null);
               }}
               placeholder="例如 4.5"
-              className="w-full rounded-[10px] border border-[#e5e5ea] px-3 py-2.5 text-[15px] text-[#1c1c1e] outline-none"
+              className="w-full rounded-[10px] border border-[#e5e5ea] px-3 py-2.5 text-[16px] text-[#1c1c1e] outline-none"
             />
             <label className="mt-3 mb-1.5 block text-[13px] text-[#8e8e93]">股數</label>
             <input
+              aria-label="股數"
               type="number"
               value={sharesStr}
               onChange={(e) => {
@@ -305,13 +320,14 @@ export function DividendForm({
                 setError(null);
               }}
               placeholder="持股數"
-              className="w-full rounded-[10px] border border-[#e5e5ea] px-3 py-2.5 text-[15px] text-[#1c1c1e] outline-none"
+              className="w-full rounded-[10px] border border-[#e5e5ea] px-3 py-2.5 text-[16px] text-[#1c1c1e] outline-none"
             />
           </>
         ) : (
           <>
             <label className="mt-3 mb-1.5 block text-[13px] text-[#8e8e93]">總金額（TWD）</label>
             <input
+              aria-label="總金額（TWD）"
               type="number"
               value={amountStr}
               onChange={(e) => {
@@ -319,7 +335,7 @@ export function DividendForm({
                 setError(null);
               }}
               placeholder="實收總額"
-              className="w-full rounded-[10px] border border-[#e5e5ea] px-3 py-2.5 text-[15px] text-[#1c1c1e] outline-none"
+              className="w-full rounded-[10px] border border-[#e5e5ea] px-3 py-2.5 text-[16px] text-[#1c1c1e] outline-none"
             />
           </>
         )}
@@ -334,6 +350,11 @@ export function DividendForm({
           </p>
         )}
         {!isTWD && fxLoading && <p className="mt-1 text-[12px] text-[#8e8e93]">正在讀取匯率…</p>}
+        {!isTWD && fxFailed && (
+          <p role="alert" className="mt-1 text-[12px] text-[#ff3b30]">
+            無法取得匯率，請改用「依總金額」輸入台幣金額
+          </p>
+        )}
 
         <label className="mt-3 mb-1.5 block text-[13px] text-[#8e8e93]">入帳帳戶</label>
         <div className="flex flex-wrap gap-2">
@@ -387,6 +408,7 @@ export function DividendForm({
 
         <label className="mt-3 mb-1.5 block text-[13px] text-[#8e8e93]">備註</label>
         <input
+          aria-label="備註"
           type="text"
           value={note}
           onChange={(e) => {
@@ -394,7 +416,7 @@ export function DividendForm({
             setError(null);
           }}
           placeholder="選填"
-          className="w-full rounded-[10px] border border-[#e5e5ea] px-3 py-2.5 text-[15px] text-[#1c1c1e] outline-none"
+          className="w-full rounded-[10px] border border-[#e5e5ea] px-3 py-2.5 text-[16px] text-[#1c1c1e] outline-none"
         />
 
         {error && <p className="mt-3 text-[13px] text-[#ff3b30]">{error}</p>}

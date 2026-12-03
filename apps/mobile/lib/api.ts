@@ -19,74 +19,118 @@ export class ApiError extends Error {
 
 type GetToken = (options?: { template?: string }) => Promise<string | null>;
 
+// A request that gets no answer is given up on instead of hanging until iOS
+// times the socket out (~60-75 s) behind a spinner. Writes get longer: they do
+// more work server-side, and abandoning one that would have landed invites a
+// duplicate retry.
+const READ_TIMEOUT_MS = 15_000;
+const WRITE_TIMEOUT_MS = 30_000;
+
+const NETWORK_MESSAGE = "網路連線中斷，請稍後再試";
+
+// fetch rejects with a raw `TypeError: Network request failed` when the
+// connection never completes — no server response, no HTTP status. The common
+// cause on iOS is the OS suspending the socket the moment the app is
+// backgrounded mid-request; an aborted (timed-out) request and a token refresh
+// that fails offline land here too. All are a typed NETWORK ApiError (status 0)
+// so callers can classify them (`code === "NETWORK"`). The message is
+// user-facing Chinese, not the raw English "Network request failed": several
+// screens surface `error.message` directly (inline text or Alert), so making it
+// friendly here fixes all of them at the source.
+const networkError = () => new ApiError("NETWORK", NETWORK_MESSAGE, 0);
+
+// The server answered, but not with JSON — e.g. Vercel's HTML 502/504 page. A
+// real outage, so it is not labelled as the user's connection.
+const serverError = (status: number) =>
+  new ApiError("SERVER", `伺服器暫時無法回應（HTTP ${status}）`, status);
+
+// The backend's rate limiter answers 429 with code RATE_LIMITED; a 429 from the
+// platform in front of it can carry any body (or none). Both read the same.
+const rateLimitedError = () => new ApiError("RATE_LIMITED", "操作太頻繁，請稍後再試", 429);
+
+function requireBaseUrl(): string {
+  if (!BASE_URL) {
+    throw new ApiError(
+      "CONFIG",
+      "EXPO_PUBLIC_API_URL is not set. Copy .env.example to .env and set your LAN IP.",
+      0
+    );
+  }
+  return BASE_URL;
+}
+
+// Fetches with the session token and a timeout, then hands the response to
+// `read` while the timeout still applies. Network failures, aborts and a failed
+// token fetch all become NETWORK; a body that isn't JSON becomes SERVER.
+async function send<T>(
+  getToken: GetToken,
+  path: string,
+  init: RequestInit | undefined,
+  read: (res: Response) => Promise<T>
+): Promise<T> {
+  const url = `${requireBaseUrl()}${path}`;
+  let token: string | null;
+  try {
+    token = await getToken();
+  } catch {
+    throw networkError();
+  }
+
+  const method = init?.method ?? "GET";
+  const controller = new AbortController();
+  const timer = setTimeout(
+    () => controller.abort(),
+    method === "GET" ? READ_TIMEOUT_MS : WRITE_TIMEOUT_MS
+  );
+  try {
+    let res: Response;
+    try {
+      res = await fetch(url, {
+        ...init,
+        signal: controller.signal,
+        headers: {
+          "Content-Type": "application/json",
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          ...init?.headers,
+        },
+      });
+    } catch {
+      throw networkError();
+    }
+    if (res.status === 429) throw rateLimitedError();
+    try {
+      return await read(res);
+    } catch (e) {
+      if (e instanceof ApiError) throw e;
+      if (controller.signal.aborted) throw networkError();
+      throw serverError(res.status);
+    }
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 // Wraps fetch against the existing Next.js API (apps/web). Every call attaches
 // the Clerk session token as `Authorization: Bearer <token>`, which the backend
 // `auth()` validates networklessly — no backend changes required.
-async function request<T>(getToken: GetToken, path: string, init?: RequestInit): Promise<T> {
-  if (!BASE_URL) {
-    throw new ApiError(
-      "CONFIG",
-      "EXPO_PUBLIC_API_URL is not set. Copy .env.example to .env and set your LAN IP.",
-      0
-    );
-  }
-
-  const token = await getToken();
-  let res: Response;
-  try {
-    res = await fetch(`${BASE_URL}${path}`, {
-      ...init,
-      headers: {
-        "Content-Type": "application/json",
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        ...init?.headers,
-      },
-    });
-  } catch {
-    // fetch rejects with a raw `TypeError: Network request failed` when the
-    // connection never completes — no server response, no HTTP status. The
-    // common cause on iOS is the OS suspending the socket the moment the app
-    // is backgrounded mid-request. Normalize it to a typed NETWORK ApiError
-    // (status 0) so callers can classify it (`code === "NETWORK"`). The message
-    // is user-facing Chinese, not the raw English "Network request failed":
-    // several screens surface `error.message` directly (inline text or Alert),
-    // so making it friendly here fixes all of them at the source.
-    throw new ApiError("NETWORK", "網路連線中斷，請稍後再試", 0);
-  }
-
-  let body: ApiResponse<T>;
-  try {
-    body = (await res.json()) as ApiResponse<T>;
-  } catch {
-    throw new ApiError("NETWORK", `Unexpected response (HTTP ${res.status})`, res.status);
-  }
-
-  if (!body.success) {
+function request<T>(getToken: GetToken, path: string, init?: RequestInit): Promise<T> {
+  return send(getToken, path, init, async (res) => {
+    const body = (await res.json()) as ApiResponse<T> | null;
+    if (body?.success) return body.data;
+    // Valid JSON that isn't our error envelope (a proxy's own error body) is the
+    // same outage as an HTML error page.
+    if (!body?.error?.code) throw serverError(res.status);
+    if (body.error.code === "RATE_LIMITED") throw rateLimitedError();
     throw new ApiError(body.error.code, body.error.message, res.status);
-  }
-  return body.data;
+  });
 }
 
 // For endpoints that return plain JSON (not ApiResponse envelope), e.g. /api/stocks/*
-async function rawRequest<T>(getToken: GetToken, path: string): Promise<T> {
-  if (!BASE_URL) {
-    throw new ApiError(
-      "CONFIG",
-      "EXPO_PUBLIC_API_URL is not set. Copy .env.example to .env and set your LAN IP.",
-      0
-    );
-  }
-  const token = await getToken();
-  const res = await fetch(`${BASE_URL}${path}`, {
-    headers: {
-      "Content-Type": "application/json",
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-    },
+function rawRequest<T>(getToken: GetToken, path: string): Promise<T> {
+  return send(getToken, path, undefined, async (res) => {
+    if (!res.ok) throw new ApiError("HTTP", `伺服器回應錯誤（HTTP ${res.status}）`, res.status);
+    return (await res.json()) as T;
   });
-  if (!res.ok) {
-    throw new ApiError("HTTP", `HTTP error ${res.status}`, res.status);
-  }
-  return res.json() as Promise<T>;
 }
 
 export function createApi(getToken: GetToken) {

@@ -3,6 +3,7 @@ import { auth } from "@clerk/nextjs/server";
 import { UpdateEntryHistorySchema } from "@repo/shared";
 import { entriesService } from "@/services/entries.service";
 import { ok, err, handleError } from "@/lib/api-response";
+import { readJson } from "@/lib/read-json";
 import { logSecurityEvent } from "@/lib/security-log";
 
 type Params = { params: Promise<{ id: string; historyId: string }> };
@@ -20,7 +21,7 @@ export async function PATCH(req: NextRequest, { params }: Params) {
       logSecurityEvent({ type: "ownership_violation", userId, resource: `history/${historyId}` });
       return err("NOT_FOUND", "History record not found", 404);
     }
-    const data = UpdateEntryHistorySchema.parse(await req.json());
+    const data = UpdateEntryHistorySchema.parse(await readJson(req));
     const history = await entriesService.updateHistory(historyId, data, userId);
     if (!history) {
       // Deleted between the ownership check and the write. Report it as the 404

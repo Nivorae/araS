@@ -1,7 +1,9 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import type { ModalContent } from "../../../lib/retirement";
+import { useModalLayer } from "../../../hooks/useModalLayer";
 
 const ANIMATION_DURATION = 330;
 
@@ -12,6 +14,7 @@ const ANIMATION_DURATION = 330;
  */
 export function InfoModal({ content, onClose }: { content: ModalContent; onClose: () => void }) {
   const [isClosing, setIsClosing] = useState(false);
+  const dialogRef = useRef<HTMLDivElement>(null);
 
   const handleClose = () => {
     if (isClosing) return;
@@ -19,16 +22,7 @@ export function InfoModal({ content, onClose }: { content: ModalContent; onClose
     setTimeout(onClose, ANIMATION_DURATION);
   };
 
-  useEffect(() => {
-    const handler = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        setIsClosing(true);
-        setTimeout(onClose, ANIMATION_DURATION);
-      }
-    };
-    document.addEventListener("keydown", handler);
-    return () => document.removeEventListener("keydown", handler);
-  }, [onClose]);
+  useModalLayer(true, dialogRef, { onEscape: handleClose });
 
   useEffect(() => {
     const prev = document.body.style.overflow;
@@ -41,8 +35,14 @@ export function InfoModal({ content, onClose }: { content: ModalContent; onClose
   const easing = "cubic-bezier(0.32,0.72,0,1)";
   const dur = `${ANIMATION_DURATION}ms`;
 
-  return (
-    <div data-testid="modal-backdrop" className="fixed inset-0 z-50" onClick={handleClose}>
+  if (typeof document === "undefined") return null;
+
+  // Portalled: the 理財規劃 calculator sits inside the mode-switch wrapper,
+  // whose leftover transform would otherwise become this fixed layer's
+  // containing block — dimming only the calculator and pushing the sheet's
+  // bottom off-screen.
+  return createPortal(
+    <div data-testid="modal-backdrop" className="fixed inset-0 z-[100]" onClick={handleClose}>
       {/* Scrim — fades in/out */}
       <div
         className="absolute inset-0 bg-black/30"
@@ -55,10 +55,12 @@ export function InfoModal({ content, onClose }: { content: ModalContent; onClose
 
       {/* Bottom sheet — 88% tall, column-width on wide screens */}
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-label={content.title}
-        className="absolute right-0 bottom-0 left-0 mx-auto flex max-w-md flex-col overflow-hidden rounded-t-3xl md:max-w-xl lg:max-w-2xl"
+        tabIndex={-1}
+        className="absolute right-0 bottom-0 left-0 mx-auto flex max-w-md flex-col overflow-hidden rounded-t-3xl outline-none md:max-w-xl lg:max-w-2xl"
         style={{
           height: "88dvh",
           overscrollBehavior: "contain",
@@ -79,12 +81,19 @@ export function InfoModal({ content, onClose }: { content: ModalContent; onClose
             <span className="text-[10px] font-bold tracking-widest text-white/40 uppercase">
               計算說明
             </span>
+            {/* 44px hit area around the 28px circle; the negative margin keeps the layout. */}
             <button
+              type="button"
               aria-label="關閉"
               onClick={handleClose}
-              className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full bg-white/10 text-[17px] leading-none text-white/60"
+              className="-m-2 flex h-11 w-11 cursor-pointer items-center justify-center"
             >
-              ×
+              <span
+                aria-hidden="true"
+                className="flex h-7 w-7 items-center justify-center rounded-full bg-white/10 text-[17px] leading-none text-white/60"
+              >
+                ×
+              </span>
             </button>
           </div>
           <h2 className="text-[28px] font-bold text-white">{content.result.label}</h2>
@@ -115,6 +124,7 @@ export function InfoModal({ content, onClose }: { content: ModalContent; onClose
             ))}
           </div>
           <button
+            type="button"
             onClick={handleClose}
             className="mt-6 w-full cursor-pointer rounded-2xl bg-[#1c1c1e] py-3 text-[15px] font-semibold text-white"
           >
@@ -122,6 +132,7 @@ export function InfoModal({ content, onClose }: { content: ModalContent; onClose
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }

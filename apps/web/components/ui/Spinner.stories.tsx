@@ -5,7 +5,10 @@ const meta = {
   title: "UI/Spinner",
   component: Spinner,
   args: { size: 14 },
-  argTypes: { size: { control: { type: "range", min: 8, max: 64, step: 2 } } },
+  argTypes: {
+    size: { control: { type: "range", min: 8, max: 64, step: 2 } },
+    label: { control: "text" },
+  },
 } satisfies Meta<typeof Spinner>;
 
 export default meta;
@@ -14,6 +17,11 @@ type Story = StoryObj<typeof meta>;
 export const Default: Story = {};
 
 export const Large: Story = { args: { size: 40, className: "text-[#374254]" } };
+
+/** Standing in for content that is loading: announced as 「載入中」 via role="status". */
+export const WithLabel: Story = {
+  args: { size: 28, label: "載入中", className: "text-[#8e8e93]" },
+};
 
 /** Inside a destructive button, as ConfirmSheet renders it while busy. */
 export const InButton: Story = {

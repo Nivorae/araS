@@ -10,12 +10,25 @@ import {
   Settings,
   type LucideIcon,
 } from "lucide-react-native";
+import { isReduceMotionEnabled } from "@/hooks/useReduceMotion";
 
-/** Height the floating nav occupies below the safe-area top inset. */
-export const NAV_CLEARANCE = 60;
+const NAV_TOP = 22;
+const BTN_PADDING = 12;
+const ICON_SIZE = 22;
+/** The pill's height: one button (padding + icon + padding). */
+const NAV_HEIGHT = BTN_PADDING * 2 + ICON_SIZE;
+
+/**
+ * Height the floating nav occupies below the safe-area top inset, plus a little
+ * air. Derived from the pill's own geometry: a hand-picked 60 left the pill's
+ * bottom 8pt over every tab's content.
+ */
+export const NAV_CLEARANCE = NAV_TOP + NAV_HEIGHT + 8;
 
 const ACTIVE = "rgba(30,30,40,0.85)";
-const INACTIVE = "rgba(30,30,40,0.32)";
+// 0.55 keeps the inactive icons at 3.8:1 on the white pill (icons need 3:1);
+// 0.32 was 2:1.
+const INACTIVE = "rgba(30,30,40,0.55)";
 
 // Same stiffness/damping/mass shape used by CategoryCardStack's SPRING_OPEN
 // and settings.tsx's SPRING_PRESS, rather than inventing a speed/bounciness
@@ -28,12 +41,19 @@ interface TabDef {
   route: string;
   match: string;
   icon: LucideIcon;
+  /** VoiceOver 唸的名稱 —— 分頁只有圖示，沒有它就只會聽到「按鈕」。 */
+  label: string;
 }
 
 const TABS: TabDef[] = [
-  { route: "/(app)/(tabs)", match: "", icon: GalleryVerticalEnd },
-  { route: "/(app)/(tabs)/transactions", match: "transactions", icon: BarChart3 },
-  { route: "/(app)/(tabs)/retirement", match: "retirement", icon: PiggyBank },
+  { route: "/(app)/(tabs)", match: "", icon: GalleryVerticalEnd, label: "資產" },
+  {
+    route: "/(app)/(tabs)/transactions",
+    match: "transactions",
+    icon: BarChart3,
+    label: "投資損益",
+  },
+  { route: "/(app)/(tabs)/retirement", match: "retirement", icon: PiggyBank, label: "理財規劃" },
 ];
 
 // One animated value set per tab, plus its derived interpolations computed
@@ -50,9 +70,11 @@ interface TabAnim {
 interface TopGlassNavProps {
   /** Overrides the "+" button action. Defaults to opening the entry form. */
   onAddPress?: () => void;
+  /** What VoiceOver calls the "+" button; say what it adds when overriding it. */
+  addLabel?: string;
 }
 
-export function TopGlassNav({ onAddPress }: TopGlassNavProps = {}) {
+export function TopGlassNav({ onAddPress, addLabel = "新增資產" }: TopGlassNavProps = {}) {
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const pathname = usePathname();
@@ -78,17 +100,26 @@ export function TopGlassNav({ onAddPress }: TopGlassNavProps = {}) {
     };
   });
 
+  // Reduce Motion: no press squash, no bounce — the highlight just switches.
   const pressIn = useCallback(
-    (route: string) =>
+    (route: string) => {
+      if (isReduceMotionEnabled()) return;
       Animated.timing(anim[route]!.scale, {
         toValue: 0.72,
         duration: 80,
         useNativeDriver: true,
-      }).start(),
+      }).start();
+    },
     [anim]
   );
   const pressOut = useCallback(
-    (route: string) => Animated.spring(anim[route]!.scale, { toValue: 1, ...SPRING_PRESS }).start(),
+    (route: string) => {
+      if (isReduceMotionEnabled()) {
+        anim[route]!.scale.setValue(1);
+        return;
+      }
+      Animated.spring(anim[route]!.scale, { toValue: 1, ...SPRING_PRESS }).start();
+    },
     [anim]
   );
 
@@ -104,6 +135,11 @@ export function TopGlassNav({ onAddPress }: TopGlassNavProps = {}) {
     const prevRoute = prevActiveRoute.current;
     prevActiveRoute.current = activeTab.route;
 
+    if (isReduceMotionEnabled()) {
+      if (prevRoute) anim[prevRoute]!.highlight.setValue(0);
+      anim[activeTab.route]!.highlight.setValue(1);
+      return;
+    }
     if (prevRoute) {
       Animated.spring(anim[prevRoute]!.highlight, { toValue: 0, ...SPRING_HIGHLIGHT }).start();
     }
@@ -119,10 +155,10 @@ export function TopGlassNav({ onAddPress }: TopGlassNavProps = {}) {
   }, [pathname]);
 
   return (
-    <View style={[s.wrap, { top: insets.top + 22 }]} pointerEvents="box-none">
-      <View style={s.pill}>
+    <View style={[s.wrap, { top: insets.top + NAV_TOP }]} pointerEvents="box-none">
+      <View style={s.pill} accessibilityRole="tablist">
         {/* Tab buttons */}
-        {TABS.map(({ route, match, icon: Icon }) => {
+        {TABS.map(({ route, match, icon: Icon, label }) => {
           const active = isActive(match);
           return (
             <Pressable
@@ -132,6 +168,9 @@ export function TopGlassNav({ onAddPress }: TopGlassNavProps = {}) {
               onPressOut={() => pressOut(route)}
               style={s.btn}
               hitSlop={4}
+              accessibilityRole="tab"
+              accessibilityLabel={label}
+              accessibilityState={{ selected: active }}
             >
               <Animated.View
                 style={[
@@ -148,7 +187,7 @@ export function TopGlassNav({ onAddPress }: TopGlassNavProps = {}) {
                 }}
               >
                 <Icon
-                  size={22}
+                  size={ICON_SIZE}
                   color={active ? ACTIVE : INACTIVE}
                   strokeWidth={active ? 2.5 : 1.5}
                 />
@@ -158,15 +197,27 @@ export function TopGlassNav({ onAddPress }: TopGlassNavProps = {}) {
         })}
 
         {/* Settings (account, sign out, delete account) */}
-        <Pressable onPress={() => router.push("/settings")} style={s.btn} hitSlop={4}>
-          <Settings size={22} color={INACTIVE} strokeWidth={1.5} />
+        <Pressable
+          onPress={() => router.push("/settings")}
+          style={s.btn}
+          hitSlop={4}
+          accessibilityRole="button"
+          accessibilityLabel="設定"
+        >
+          <Settings size={ICON_SIZE} color={INACTIVE} strokeWidth={1.5} />
         </Pressable>
 
         {/* Divider */}
         <View style={s.divider} />
 
-        {/* Add */}
-        <Pressable onPress={onAddPress ?? (() => router.push("/entry/new"))} style={s.addBtn}>
+        {/* Add — the visible circle is 36pt; hitSlop takes the target past 44pt. */}
+        <Pressable
+          onPress={onAddPress ?? (() => router.push("/entry/new"))}
+          style={s.addBtn}
+          hitSlop={8}
+          accessibilityRole="button"
+          accessibilityLabel={addLabel}
+        >
           <View style={s.addInner}>
             <Plus size={18} color="#ffffff" strokeWidth={2.5} />
           </View>
@@ -200,7 +251,7 @@ const s = StyleSheet.create({
     elevation: 8,
   },
   btn: {
-    padding: 12,
+    padding: BTN_PADDING,
     alignItems: "center",
     justifyContent: "center",
   },

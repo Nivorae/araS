@@ -37,6 +37,24 @@ function niceCeil(max: number): number {
   return step * pow;
 }
 
+/**
+ * What VoiceOver reads instead of the SVG: the three scenarios at retirement
+ * (the chart's point), the goal they are measured against, and where the
+ * base case ends up.
+ */
+function projectionSummary(data: ProjRow[], target: number, retirementAge: number): string {
+  const money = (v: number) => `${fmtY(v)}元`;
+  const last = data[data.length - 1]!;
+  const at = data.find((r) => r.age === retirementAge) ?? last;
+  const when = at.age === retirementAge ? `${at.age} 歲退休時` : `${at.age} 歲時`;
+  const parts = [
+    `資產成長趨勢圖，${when}預估資產：基準 ${money(at.base)}，樂觀 ${money(at.opt)}，保守 ${money(at.cons)}`,
+  ];
+  if (target > 0) parts.push(`退休目標 ${money(target)}`);
+  if (last !== at) parts.push(`${last.age} 歲時基準情境為 ${money(last.base)}`);
+  return parts.join("；");
+}
+
 export function ProjectionChart({
   data,
   target,
@@ -97,7 +115,12 @@ export function ProjectionChart({
   const xTicks = data.filter((r) => r.age % 5 === 0).map((r) => r.age);
 
   return (
-    <View onLayout={onLayout}>
+    <View
+      onLayout={onLayout}
+      accessible
+      accessibilityRole="image"
+      accessibilityLabel={projectionSummary(data, target, retirementAge)}
+    >
       <Svg width={w} height={height}>
         <Defs>
           <SvgLinearGradient id="rGradBase" x1="0" y1="0" x2="0" y2="1">
@@ -221,7 +244,9 @@ export function ProjectionChart({
         ].map(({ color, label }) => (
           <View key={label} style={s.legendItem}>
             <View style={[s.legendDash, { backgroundColor: color }]} />
-            <Text style={s.legendLabel}>{label}</Text>
+            <Text style={s.legendLabel} maxFontSizeMultiplier={1.3}>
+              {label}
+            </Text>
           </View>
         ))}
       </View>

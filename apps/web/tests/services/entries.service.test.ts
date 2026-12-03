@@ -9,6 +9,7 @@ const txMock = {
 vi.mock("@/lib/prisma", () => ({
   prisma: {
     $transaction: vi.fn(async (arg) => arg(txMock)),
+    $queryRaw: vi.fn(),
     entry: {
       findMany: vi.fn(),
       findFirst: vi.fn(),
@@ -20,6 +21,7 @@ vi.mock("@/lib/prisma", () => ({
     entryHistory: {
       findFirst: vi.fn(),
       findMany: vi.fn(),
+      groupBy: vi.fn(),
       findUniqueOrThrow: vi.fn(),
       create: vi.fn(),
       update: vi.fn(),
@@ -41,12 +43,7 @@ vi.mock("@/services/entitlements.service", () => ({
 import { prisma } from "@/lib/prisma";
 import { entriesService } from "../../services/entries.service";
 import { entitlementsService } from "../../services/entitlements.service";
-import {
-  EntryLimitError,
-  EntryNotFoundError,
-  InvalidTransferError,
-  InsufficientBalanceError,
-} from "../../services/entries.service";
+import { EntryLimitError } from "../../services/entries.service";
 import { FREE_ENTRY_LIMIT } from "@repo/shared";
 
 const USER_ID = "user_test123";
@@ -59,7 +56,10 @@ const VALID_ENTRY = {
 };
 
 describe("EntriesService.list", () => {
-  beforeEach(() => vi.clearAllMocks());
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(prisma.entryHistory.groupBy).mockResolvedValue([] as never);
+  });
   it("filters by userId", async () => {
     vi.mocked(prisma.entry.findMany).mockResolvedValue([]);
     await entriesService.list(USER_ID);
@@ -111,6 +111,45 @@ describe("EntriesService.list", () => {
       })
     );
   });
+  it("sums each entry's units in the database, and leaves entries without units null", async () => {
+    const row = (id: string) => ({
+      id,
+      userId: USER_ID,
+      name: id,
+      topCategory: "股票",
+      subCategory: "台股",
+      stockCode: null,
+      bankCode: null,
+      note: null,
+      value: 0,
+      includeInChart: true,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+      loan: null,
+      insurance: null,
+    });
+    vi.mocked(prisma.entry.findMany).mockResolvedValue([row("e1"), row("e2"), row("e3")] as never);
+    vi.mocked(prisma.entryHistory.groupBy).mockResolvedValue([
+      { entryId: "e1", _sum: { units: 1500 }, _count: { units: 2 } },
+      { entryId: "e2", _sum: { units: null }, _count: { units: 0 } },
+    ] as never);
+
+    const entries = await entriesService.list(USER_ID);
+
+    expect(entries.map((e) => e.units)).toEqual([1500, null, null]);
+    expect(prisma.entryHistory.groupBy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        by: ["entryId"],
+        where: { entryId: { in: ["e1", "e2", "e3"] } },
+      })
+    );
+  });
+
+  it("skips the units query when the user has no entries", async () => {
+    vi.mocked(prisma.entry.findMany).mockResolvedValue([]);
+    expect(await entriesService.list(USER_ID)).toEqual([]);
+    expect(prisma.entryHistory.groupBy).not.toHaveBeenCalled();
+  });
 });
 
 describe("EntriesService.findById", () => {
@@ -153,7 +192,7 @@ describe("EntriesService.findByIdWithHistory", () => {
     expect(result?.entry).not.toHaveProperty("history");
     expect(prisma.entry.findFirst).toHaveBeenCalledWith(
       expect.objectContaining({
-        include: { history: { orderBy: { createdAt: "desc" } } },
+        include: { history: { orderBy: [{ createdAt: "desc" }, { id: "desc" }] } },
       })
     );
     // The whole point of this method: one round trip, not findById + listHistory.
@@ -198,97 +237,7 @@ describe("EntriesService.delete", () => {
   });
 });
 
-describe("EntriesService.transfer", () => {
-  beforeEach(() => vi.clearAllMocks());
-
-  function mockEntries(from: Record<string, unknown>, to: Record<string, unknown>) {
-    txMock.entry.findFirst.mockImplementation(async ({ where }: { where: { id: string } }) =>
-      where.id === "from-1" ? from : where.id === "to-1" ? to : null
-    );
-    txMock.entry.update.mockImplementation(
-      async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => ({
-        ...(where.id === "from-1" ? from : to),
-        ...data,
-      })
-    );
-  }
-
-  const CASH_FROM = {
-    id: "from-1",
-    userId: USER_ID,
-    name: "現金",
-    topCategory: "流動資金",
-    value: 1000,
-  };
-  const CASH_TO = {
-    id: "to-1",
-    userId: USER_ID,
-    name: "另一帳戶",
-    topCategory: "流動資金",
-    value: 200,
-  };
-
-  it("debits the source and credits the target by the same amount", async () => {
-    mockEntries(CASH_FROM, CASH_TO);
-
-    const result = await entriesService.transfer(
-      { fromEntryId: "from-1", toEntryId: "to-1", amount: 300 },
-      USER_ID
-    );
-
-    expect(result.from.value).toBe(700);
-    expect(result.to.value).toBe(500);
-    expect(txMock.entryHistory.create).toHaveBeenCalledWith(
-      expect.objectContaining({ data: expect.objectContaining({ entryId: "from-1", delta: -300 }) })
-    );
-    expect(txMock.entryHistory.create).toHaveBeenCalledWith(
-      expect.objectContaining({ data: expect.objectContaining({ entryId: "to-1", delta: 300 }) })
-    );
-  });
-
-  it("debits amount + fee from the source while the target only gets amount", async () => {
-    mockEntries(CASH_FROM, CASH_TO);
-
-    const result = await entriesService.transfer(
-      { fromEntryId: "from-1", toEntryId: "to-1", amount: 300, fee: 15 },
-      USER_ID
-    );
-
-    expect(result.from.value).toBe(685);
-    expect(result.to.value).toBe(500);
-    expect(txMock.entryHistory.create).toHaveBeenCalledWith(
-      expect.objectContaining({ data: expect.objectContaining({ entryId: "from-1", delta: -315 }) })
-    );
-  });
-
-  it("throws InsufficientBalanceError when amount + fee would push the source negative", async () => {
-    mockEntries(CASH_FROM, CASH_TO);
-
-    await expect(
-      entriesService.transfer(
-        { fromEntryId: "from-1", toEntryId: "to-1", amount: 990, fee: 20 },
-        USER_ID
-      )
-    ).rejects.toBeInstanceOf(InsufficientBalanceError);
-    expect(txMock.entryHistory.create).not.toHaveBeenCalled();
-  });
-
-  it("throws EntryNotFoundError when either entry is missing or not owned by the user", async () => {
-    mockEntries(CASH_FROM, CASH_TO);
-
-    await expect(
-      entriesService.transfer({ fromEntryId: "missing", toEntryId: "to-1", amount: 100 }, USER_ID)
-    ).rejects.toBeInstanceOf(EntryNotFoundError);
-  });
-
-  it("throws InvalidTransferError when either entry is outside the transferable categories", async () => {
-    mockEntries(CASH_FROM, { ...CASH_TO, topCategory: "投資" });
-
-    await expect(
-      entriesService.transfer({ fromEntryId: "from-1", toEntryId: "to-1", amount: 100 }, USER_ID)
-    ).rejects.toBeInstanceOf(InvalidTransferError);
-  });
-});
+// transfer() is covered behaviourally in history-ledger.test.ts.
 
 describe("EntriesService.verifyHistoryOwnership", () => {
   beforeEach(() => vi.clearAllMocks());
@@ -514,11 +463,17 @@ describe("EntriesService.getNetWorthHistory", () => {
   function mockEntries(entries: { id: string; topCategory: string }[]) {
     vi.mocked(prisma.entry.findMany).mockResolvedValue(entries as never);
   }
-  function mockHistory(rows: { entryId: string; balance: number; createdAt: string }[]) {
-    vi.mocked(prisma.entryHistory.findMany).mockResolvedValue(
-      rows.map((r) => ({ ...r, createdAt: new Date(r.createdAt) })) as never
-    );
+  type Row = { entryId: string; balance: number; createdAt: string };
+  const toRows = (rows: Row[]) => rows.map((r) => ({ ...r, createdAt: new Date(r.createdAt) }));
+  // Rows inside the range (or all of them, for "all").
+  function mockHistory(rows: Row[]) {
+    vi.mocked(prisma.entryHistory.findMany).mockResolvedValue(toRows(rows) as never);
   }
+  // The latest row of each entry from before a fixed range.
+  function mockCarried(rows: Row[]) {
+    vi.mocked(prisma.$queryRaw).mockResolvedValue(toRows(rows) as never);
+  }
+  beforeEach(() => mockCarried([]));
 
   it("only reads entries that are included in the chart", async () => {
     mockEntries([]);
@@ -599,7 +554,8 @@ describe("EntriesService.getNetWorthHistory", () => {
 
   it("spans twelve months for the 1y range", async () => {
     mockEntries([{ id: "e1", topCategory: "流動資金" }]);
-    mockHistory([{ entryId: "e1", balance: 100, createdAt: "2025-01-01T00:00:00.000Z" }]);
+    mockCarried([{ entryId: "e1", balance: 100, createdAt: "2025-01-01T00:00:00.000Z" }]);
+    mockHistory([]);
 
     const { points } = await entriesService.getNetWorthHistory(USER_ID, "1y");
 
@@ -638,5 +594,120 @@ describe("EntriesService.getNetWorthHistory", () => {
 
     expect(points[points.length - 1]!.date).toBe("2026-08-11T00:00:00.000Z");
     expect(points[0]!.date).toBe("2026-04-01T00:00:00.000Z");
+  });
+
+  it("reads only the range itself, plus the balance each entry carried into it", async () => {
+    mockEntries([
+      { id: "e1", topCategory: "流動資金" },
+      { id: "e2", topCategory: "流動資金" },
+    ]);
+    mockCarried([
+      { entryId: "e1", balance: 100, createdAt: "2025-12-01T00:00:00.000Z" },
+      { entryId: "e2", balance: 40, createdAt: "2026-02-27T00:00:00.000Z" },
+    ]);
+    mockHistory([{ entryId: "e1", balance: 150, createdAt: "2026-06-05T00:00:00.000Z" }]);
+
+    const { points } = await entriesService.getNetWorthHistory(USER_ID, "6m");
+
+    expect(points.map((p) => p.netWorth)).toEqual([140, 140, 140, 190, 190, 190]);
+    expect(prisma.entryHistory.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          entryId: { in: ["e1", "e2"] },
+          createdAt: { gte: new Date("2026-03-01T00:00:00.000Z") },
+        },
+      })
+    );
+  });
+
+  it("reads the whole history for the all range", async () => {
+    mockEntries([{ id: "e1", topCategory: "流動資金" }]);
+    mockHistory([{ entryId: "e1", balance: 100, createdAt: "2026-05-09T00:00:00.000Z" }]);
+
+    await entriesService.getNetWorthHistory(USER_ID, "all");
+
+    expect(prisma.$queryRaw).not.toHaveBeenCalled();
+    expect(prisma.entryHistory.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { entryId: { in: ["e1"] } } })
+    );
+  });
+
+  describe("Taiwan's calendar day", () => {
+    it("counts a record dated today before 08:00 local time", async () => {
+      // 04:00 on 11 Aug in Taiwan; still 10 Aug in UTC.
+      vi.setSystemTime(new Date("2026-08-10T20:00:00.000Z"));
+      mockEntries([{ id: "e1", topCategory: "流動資金" }]);
+      mockHistory([
+        { entryId: "e1", balance: 100, createdAt: "2026-08-01T00:00:00.000Z" },
+        { entryId: "e1", balance: 250, createdAt: "2026-08-11T00:00:00.000Z" },
+      ]);
+
+      const { points } = await entriesService.getNetWorthHistory(USER_ID, "6m");
+
+      expect(points[points.length - 1]!.netWorth).toBe(250);
+      expect(points[points.length - 1]!.date).toBe("2026-08-10T20:00:00.000Z");
+    });
+
+    it("still leaves out a record dated tomorrow", async () => {
+      vi.setSystemTime(new Date("2026-08-10T20:00:00.000Z"));
+      mockEntries([{ id: "e1", topCategory: "流動資金" }]);
+      mockHistory([
+        { entryId: "e1", balance: 100, createdAt: "2026-08-01T00:00:00.000Z" },
+        { entryId: "e1", balance: 250, createdAt: "2026-08-12T00:00:00.000Z" },
+      ]);
+
+      const { points } = await entriesService.getNetWorthHistory(USER_ID, "6m");
+
+      expect(points[points.length - 1]!.netWorth).toBe(100);
+    });
+
+    it("opens the new month's bucket as soon as the month starts in Taiwan", async () => {
+      // 04:00 on 1 Sep in Taiwan; still August in UTC.
+      vi.setSystemTime(new Date("2026-08-31T20:00:00.000Z"));
+      mockEntries([{ id: "e1", topCategory: "流動資金" }]);
+      mockHistory([
+        { entryId: "e1", balance: 100, createdAt: "2026-08-01T00:00:00.000Z" },
+        { entryId: "e1", balance: 250, createdAt: "2026-09-01T00:00:00.000Z" },
+      ]);
+
+      const { points } = await entriesService.getNetWorthHistory(USER_ID, "6m");
+
+      expect(points.map((p) => p.period)).toEqual(["Apr", "May", "Jun", "Jul", "Aug", "Sep"]);
+      expect(points.map((p) => p.netWorth)).toEqual([0, 0, 0, 0, 100, 250]);
+    });
+  });
+});
+
+describe("EntriesService.getAssetAllocation", () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  const entry = (id: string, topCategory: string, value: number) => ({
+    id,
+    name: id,
+    topCategory,
+    value,
+  });
+
+  it("returns an empty breakdown, not NaN, when no asset is above 0", async () => {
+    vi.mocked(prisma.entry.findMany).mockResolvedValue([entry("空", "流動資金", 0)] as never);
+
+    const result = await entriesService.getAssetAllocation("user_1");
+
+    expect(result.breakdown).toEqual([]);
+    expect(result.concentrationWarnings).toEqual([]);
+    expect(result.debtToAssetRatio).toBeNull();
+  });
+
+  it("leaves negative assets out so the shares add up to 100%", async () => {
+    vi.mocked(prisma.entry.findMany).mockResolvedValue([
+      entry("銀行", "流動資金", 1000),
+      entry("錯帳", "投資", -500),
+      entry("卡", "負債", 250),
+    ] as never);
+
+    const result = await entriesService.getAssetAllocation("user_1");
+
+    expect(result.breakdown).toEqual([{ topCategory: "流動資金", value: 1000, percentage: 100 }]);
+    expect(result.debtToAssetRatio).toBe(25);
   });
 });

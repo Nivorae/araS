@@ -17,8 +17,9 @@ import { Eye, EyeOff } from "lucide-react-native";
 import type { Entry } from "@repo/shared";
 import { useFinanceStore } from "@/store/financeStore";
 import { useFinanceActions } from "@/hooks/useFinanceActions";
-import { useInvestmentMarketValues } from "@/hooks/useInvestmentMarketValues";
-import { formatCurrency } from "@/lib/format";
+import { useNetWorth } from "@/hooks/useNetWorth";
+import { useReduceMotion } from "@/hooks/useReduceMotion";
+import { formatCurrency, formatTWDSpoken } from "@/lib/format";
 import { chartedEntries } from "@/lib/chartedEntries";
 import { CATEGORIES, getNodeIcon } from "@/lib/categoryConfig";
 import {
@@ -57,12 +58,14 @@ const NET_SHIFT_RATIO = COLLAPSED_DROP_RATIO / 2;
 export default function AssetsScreen() {
   const router = useRouter();
   const { isTablet, contentWidth } = useResponsive();
-  const { entries, loading } = useFinanceStore();
+  const entries = useFinanceStore((state) => state.entries);
+  const loading = useFinanceStore((state) => state.loading);
+  const loadError = useFinanceStore((state) => state.error);
   const { fetchAll } = useFinanceActions();
   const [hideBalance, setHideBalance] = useState(false);
   const [isCardExpanded, setIsCardExpanded] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
-  const [priceNonce, setPriceNonce] = useState(0);
+  const reduceMotion = useReduceMotion();
   const cardStackRef = useRef<CategoryCardStackHandle>(null);
   // 這個分頁在 _layout 關掉了換頁的淡入滑動，改由卡片堆疊自己在每次回到這頁時
   // 一張一張彈上來。第一次 focus 就是初次掛載，不播。
@@ -75,16 +78,11 @@ export default function AssetsScreen() {
     }, [])
   );
 
-  // Live market values for stock-backed investments (item 11). Investment totals
-  // are shown at market value (cost + total P&L), not cost. `marketLoading` lets
-  // us hold the net-worth total behind a spinner on first load so it doesn't
+  // Investments at live market value (cost + total P&L), not cost: the same
+  // net worth 理財規劃 starts its projection from (hooks/useNetWorth.ts).
+  // `marketLoading` holds the total behind a spinner on first load so it doesn't
   // flash the cost-basis figure before the market value arrives.
-  const { values: marketValues, loading: marketLoading } = useInvestmentMarketValues(priceNonce);
-  const displayEntries = useMemo(
-    () =>
-      entries.map((e) => (marketValues[e.id] != null ? { ...e, value: marketValues[e.id]! } : e)),
-    [entries, marketValues]
-  );
+  const { entries: displayEntries, netWorth, marketLoading, refreshPrices } = useNetWorth();
 
   // Pull-to-refresh (item 16). Disabled while a card is expanded so the inner
   // entry list scrolls freely without gesture conflict.
@@ -92,28 +90,17 @@ export default function AssetsScreen() {
     setRefreshing(true);
     try {
       await fetchAll();
-      setPriceNonce((n) => n + 1); // also refresh live prices
+      refreshPrices();
     } finally {
       setRefreshing(false);
     }
-  }, [fetchAll]);
+  }, [fetchAll, refreshPrices]);
 
   const [containerH, setContainerH] = useState(0);
   const netShift = useRef(new Animated.Value(0)).current;
 
-  // net worth
-  // 「納入圖表」關閉的項目不計入 Net Worth 與分類卡總額（卡片裡照樣列出），
-  // 跟資產損益頁的天秤、走勢圖用同一套 chartedEntries 規則。
-  const netWorth = useMemo(() => {
-    const charted = chartedEntries(displayEntries);
-    const assets = charted.filter((e) => e.topCategory !== "負債").reduce((s, e) => s + e.value, 0);
-    const liabilities = charted
-      .filter((e) => e.topCategory === "負債")
-      .reduce((s, e) => s + e.value, 0);
-    return assets - liabilities;
-  }, [displayEntries]);
-
-  // grouped stack categories (skip empty), in CARD_ORDER
+  // grouped stack categories (skip empty), in CARD_ORDER. 「納入圖表」關閉的項目
+  // 不計入分類卡總額（卡片裡照樣列出），跟淨資產用同一套 chartedEntries 規則。
   const stackCategories: StackCategory[] = useMemo(() => {
     const grouped = displayEntries.reduce<Record<string, Entry[]>>((acc, e) => {
       (acc[e.topCategory] ??= []).push(e);
@@ -140,11 +127,17 @@ export default function AssetsScreen() {
   // spring so the two never drift apart mid-transition.
   useEffect(() => {
     if (containerH === 0) return;
+    const toValue = isCardExpanded ? 0 : containerH * NET_SHIFT_RATIO;
+    // Under Reduce Motion the deck jumps instead of sliding; so does this block.
+    if (reduceMotion) {
+      netShift.setValue(toValue);
+      return;
+    }
     Animated.spring(netShift, {
-      toValue: isCardExpanded ? 0 : containerH * NET_SHIFT_RATIO,
+      toValue,
       ...(isCardExpanded ? STACK_SPRING_OPEN : STACK_SPRING_CLOSE),
     }).start();
-  }, [isCardExpanded, containerH, netShift]);
+  }, [isCardExpanded, containerH, netShift, reduceMotion]);
 
   const onContainerLayout = (e: LayoutChangeEvent) => {
     const h = e.nativeEvent.layout.height;
@@ -161,18 +154,56 @@ export default function AssetsScreen() {
     );
   }
 
+  // Both states below are pull-to-refreshable. A refresh flips them to the
+  // spinner above (loading with no entries) until the result is in.
+  const refreshControl = (
+    <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor="#374254" />
+  );
+
+  // 載入失敗而且手上沒有任何資料：這不是「沒有資產」。秀漩渦會讓人以為資料不見了、
+  // 重新輸入一遍，所以改成說明＋重試。已經有資料時就留著舊資料，不擋畫面。
+  if (loadError && entries.length === 0) {
+    return (
+      <SafeAreaView style={s.root} edges={["top"]}>
+        <ScrollView
+          style={s.flex}
+          contentContainerStyle={s.stateScroll}
+          refreshControl={refreshControl}
+        >
+          <View style={s.errorBox}>
+            <Text style={s.errorTitle}>無法載入資料</Text>
+            <Text style={s.errorDetail}>{loadError}</Text>
+            <TouchableOpacity
+              style={s.retryBtn}
+              onPress={() => void fetchAll()}
+              activeOpacity={0.8}
+              accessibilityRole="button"
+            >
+              <Text style={s.retryText}>重試</Text>
+            </TouchableOpacity>
+          </View>
+        </ScrollView>
+      </SafeAreaView>
+    );
+  }
+
   // 空狀態：整個 body 讓給漩渦動畫，連 Net Worth 區塊一起收掉——沒有任何資料時
   // 那個 $0 只是雜訊，畫面上唯一該存在的動作就是新增第一筆。頂部導覽仍由
   // s.root 的 NAV_CLEARANCE 保留位置。
   if (stackCategories.length === 0) {
     return (
       <SafeAreaView style={s.root} edges={["top"]}>
-        <View style={s.body}>
+        <ScrollView
+          style={s.body}
+          contentContainerStyle={s.stateScroll}
+          showsVerticalScrollIndicator={false}
+          refreshControl={refreshControl}
+        >
           <EmptyAssetsVortex
             onAdd={() => router.push("/entry/new")}
             maxWidth={isTablet ? contentWidth : undefined}
           />
-        </View>
+        </ScrollView>
       </SafeAreaView>
     );
   }
@@ -207,16 +238,27 @@ export default function AssetsScreen() {
           >
             {/* Tapping anywhere in the net-worth block (label OR the number)
                 collapses an expanded card. The eye toggle is a nested touchable,
-                so it still just flips hideBalance without collapsing. */}
+                so it still just flips hideBalance without collapsing. Not
+                accessible: it only catches taps, and as one VoiceOver element it
+                would hide the amount and the eye toggle inside it. */}
             <Pressable
               style={s.netBlock}
+              accessible={false}
               onPress={() => {
                 if (isCardExpanded) cardStackRef.current?.collapse();
               }}
             >
               <View style={s.netLabelRow}>
-                <Text style={s.netLabel}>Net Worth (TWD)</Text>
-                <TouchableOpacity onPress={() => setHideBalance((v) => !v)} hitSlop={8}>
+                <Text style={s.netLabel} maxFontSizeMultiplier={1.3}>
+                  淨資產（TWD）
+                </Text>
+                {/* The icon is 14pt; the hitSlop takes the target to ~42pt. */}
+                <TouchableOpacity
+                  onPress={() => setHideBalance((v) => !v)}
+                  hitSlop={14}
+                  accessibilityRole="button"
+                  accessibilityLabel={hideBalance ? "顯示金額" : "隱藏金額"}
+                >
                   {hideBalance ? (
                     <EyeOff size={14} color="#8e8e93" />
                   ) : (
@@ -225,7 +267,13 @@ export default function AssetsScreen() {
                 </TouchableOpacity>
               </View>
               {hideBalance ? (
-                <Text style={[s.netValue, isTablet && s.netValueTablet]}>araS</Text>
+                <Text
+                  style={[s.netValue, isTablet && s.netValueTablet]}
+                  maxFontSizeMultiplier={1.3}
+                  accessibilityLabel="淨資產已隱藏"
+                >
+                  araS
+                </Text>
               ) : marketLoading ? (
                 // Investments still being priced — hold the total behind a spinner
                 // so it doesn't flash the cost-basis figure first.
@@ -233,7 +281,16 @@ export default function AssetsScreen() {
                   <ActivityIndicator size="small" color="#8e8e93" />
                 </View>
               ) : (
-                <Text style={[s.netValue, isTablet && s.netValueTablet]}>
+                // Shrinks instead of wrapping between digits once the amount is
+                // wider than the screen (12+ digits at 40pt).
+                <Text
+                  style={[s.netValue, isTablet && s.netValueTablet]}
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.5}
+                  maxFontSizeMultiplier={1.3}
+                  accessibilityLabel={`淨資產 ${formatTWDSpoken(netWorth)}`}
+                >
                   {formatCurrency(netWorth).replace("NT", "")}
                 </Text>
               )}
@@ -243,9 +300,11 @@ export default function AssetsScreen() {
 
         {/* Bottom zone: card stack — a fixed, non-scrolling Pressable, so the
             scrub gesture only peeks cards without shifting the whole stack.
-            Tapping empty space here collapses an expanded card. */}
+            Tapping empty space here collapses an expanded card. Not accessible:
+            as one VoiceOver element it would swallow every card and entry. */}
         <Pressable
           style={[s.bottomZone, isTablet && { width: contentWidth, alignSelf: "center" }]}
+          accessible={false}
           onPress={() => {
             if (isCardExpanded) cardStackRef.current?.collapse();
           }}
@@ -291,10 +350,31 @@ const s = StyleSheet.create({
   center: { alignItems: "center", justifyContent: "center" },
   flex: { flex: 1 },
   body: { flex: 1, overflow: "hidden" },
+  // Fills the viewport so the vortex / error card can centre in it.
+  stateScroll: { flexGrow: 1 },
+
+  errorBox: {
+    flex: 1,
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 12,
+    paddingHorizontal: 32,
+  },
+  errorTitle: { fontSize: 17, fontWeight: "600", color: "#1c1c1e" },
+  errorDetail: { fontSize: 14, color: "#8e8e93", textAlign: "center" },
+  retryBtn: {
+    marginTop: 8,
+    backgroundColor: "#1c1c1e",
+    borderRadius: 100,
+    paddingHorizontal: 28,
+    paddingVertical: 12,
+  },
+  retryText: { fontSize: 15, fontWeight: "600", color: "#ffffff" },
 
   topZone: { overflow: "hidden" },
   netScroll: { flexGrow: 1, alignItems: "center", justifyContent: "center" },
-  netBlock: { alignItems: "center" },
+  // Stretched, with side padding, so a long amount has a width to shrink into.
+  netBlock: { alignItems: "center", alignSelf: "stretch", paddingHorizontal: 24 },
   netLabelRow: { flexDirection: "row", alignItems: "center", gap: 8, marginBottom: 4 },
   netLabel: { fontSize: 12, fontWeight: "600", color: "#8e8e93" },
   netValue: { fontSize: 40, fontWeight: "700", letterSpacing: -1, color: "#1c1c1e" },

@@ -10,7 +10,7 @@
       "url": "https://github.com/Nivorae/araS.git",
       "provider": "github",
       "link_mode": "web",
-      "revision": "911dec58b124d3f9f1ec5a82c418aa40fe8045d6"
+      "revision": "1fcc16f06bafcb3774edef5be530552ba7f8cb01"
     }
   },
   "components": [
@@ -32,8 +32,8 @@
       "sources": [
         {
           "path": "apps/mobile/lib/api.ts",
-          "line": 23,
-          "end_line": 45,
+          "line": 88,
+          "end_line": 96,
           "label": "Bearer 呼叫 /api"
         }
       ]
@@ -45,7 +45,14 @@
       "sublabel": "Next.js 15 + React 19",
       "pos": [240, 330],
       "size": [160, 64],
-      "sources": [{ "path": "apps/web/lib/api-client.ts", "line": 12, "label": "fetch /api" }]
+      "sources": [
+        {
+          "path": "apps/web/lib/api-client.ts",
+          "line": 123,
+          "end_line": 131,
+          "label": "fetch /api"
+        }
+      ]
     },
     {
       "id": "revenuecat",
@@ -57,9 +64,20 @@
       "sources": [
         {
           "path": "apps/mobile/lib/purchases.ts",
-          "line": 55,
-          "end_line": 70,
+          "line": 56,
+          "end_line": 66,
           "label": "Purchases.configure"
+        },
+        {
+          "path": "apps/web/lib/revenuecat.ts",
+          "line": 15,
+          "end_line": 23,
+          "label": "刪帳號：DELETE subscriber"
+        },
+        {
+          "path": "apps/web/app/api/account/route.ts",
+          "line": 26,
+          "label": "刪帳號時呼叫"
         }
       ]
     },
@@ -71,18 +89,33 @@
       "pos": [520, 60],
       "size": [160, 64],
       "sources": [
-        { "path": "apps/mobile/app/_layout.tsx", "line": 102, "label": "ClerkProvider (mobile)" },
-        { "path": "apps/web/app/layout.tsx", "line": 24, "label": "ClerkProvider (web)" }
+        {
+          "path": "apps/mobile/app/_layout.tsx",
+          "line": 103,
+          "label": "ClerkProvider (mobile)"
+        },
+        {
+          "path": "apps/web/app/(app)/layout.tsx",
+          "line": 13,
+          "label": "ClerkProvider（web，僅登入後頁面）"
+        }
       ]
     },
     {
       "id": "middleware",
       "type": "security",
       "label": "middleware.ts",
-      "sublabel": "clerkMiddleware",
+      "sublabel": "clerkMiddleware · 限流",
       "pos": [520, 240],
       "size": [160, 64],
-      "sources": [{ "path": "apps/web/middleware.ts", "line": 1, "end_line": 22 }]
+      "sources": [
+        {
+          "path": "apps/web/middleware.ts",
+          "line": 16,
+          "end_line": 32,
+          "label": "auth.protect + 限流"
+        }
+      ]
     },
     {
       "id": "routes",
@@ -94,9 +127,15 @@
       "sources": [
         {
           "path": "apps/web/app/api/entries/route.ts",
-          "line": 22,
-          "end_line": 38,
+          "line": 23,
+          "end_line": 32,
           "label": "auth → Zod → service"
+        },
+        {
+          "path": "apps/web/app/api/entitlements/sync/route.ts",
+          "line": 21,
+          "end_line": 29,
+          "label": "回復購買核對"
         }
       ]
     },
@@ -107,7 +146,14 @@
       "sublabel": "商業邏輯 · userId scope",
       "pos": [1060, 240],
       "size": [170, 64],
-      "sources": [{ "path": "apps/web/services/entries.service.ts", "line": 183, "end_line": 190 }]
+      "sources": [
+        {
+          "path": "apps/web/services/entries.service.ts",
+          "line": 218,
+          "end_line": 220,
+          "label": "where: { userId }"
+        }
+      ]
     },
     {
       "id": "db",
@@ -117,22 +163,43 @@
       "pos": [1340, 240],
       "size": [150, 64],
       "sources": [
-        { "path": "apps/web/prisma/schema.prisma", "line": 5, "end_line": 9 },
-        { "path": "apps/web/lib/prisma.ts", "line": 1, "end_line": 15 }
+        {
+          "path": "apps/web/prisma/schema.prisma",
+          "line": 5,
+          "end_line": 9
+        },
+        {
+          "path": "apps/web/lib/prisma.ts",
+          "line": 1,
+          "end_line": 15
+        }
       ]
     },
     {
       "id": "apple",
       "type": "external",
       "label": "App Store",
-      "sublabel": "Server Notifications",
+      "sublabel": "通知 · Server API",
       "pos": [800, 430],
       "size": [170, 64],
       "sources": [
         {
           "path": "apps/web/app/api/webhooks/app-store-notifications/route.ts",
-          "line": 32,
-          "end_line": 60
+          "line": 24,
+          "end_line": 59,
+          "label": "通知 webhook"
+        },
+        {
+          "path": "apps/web/services/entitlement-sync.service.ts",
+          "line": 23,
+          "end_line": 40,
+          "label": "查詢訂閱狀態"
+        },
+        {
+          "path": "apps/web/lib/app-store.ts",
+          "line": 40,
+          "end_line": 46,
+          "label": "Server API client"
         }
       ]
     },
@@ -144,14 +211,44 @@
       "pos": [1060, 430],
       "size": [170, 64],
       "sources": [
-        { "path": "apps/web/services/quotes.service.ts", "line": 128, "label": "Finnhub" },
+        {
+          "path": "apps/web/services/quotes.service.ts",
+          "line": 133,
+          "label": "Finnhub"
+        },
         {
           "path": "apps/web/app/api/stocks/tw/route.ts",
           "line": 8,
-          "end_line": 10,
-          "label": "TWSE"
+          "end_line": 12,
+          "label": "TWSE / TPEx"
         },
-        { "path": "apps/web/app/api/exchange-rate/route.ts", "line": 13, "label": "匯率" }
+        {
+          "path": "apps/web/app/api/exchange-rate/route.ts",
+          "line": 13,
+          "label": "匯率"
+        }
+      ]
+    },
+    {
+      "id": "upstash",
+      "type": "database",
+      "label": "Upstash Redis",
+      "sublabel": "限流計數（選用）",
+      "pos": [520, 430],
+      "size": [160, 64],
+      "sources": [
+        {
+          "path": "apps/web/lib/rate-limit.ts",
+          "line": 91,
+          "end_line": 116,
+          "label": "INCR + PEXPIRE（REST）"
+        },
+        {
+          "path": "apps/web/middleware.ts",
+          "line": 26,
+          "end_line": 31,
+          "label": "hit()"
+        }
       ]
     }
   ],
@@ -161,11 +258,23 @@
       "label": "Vercel（apps/web，hnd1）",
       "wraps": ["middleware", "routes", "services"]
     },
-    { "kind": "region", "label": "Supabase", "wraps": ["db"] }
+    {
+      "kind": "region",
+      "label": "Supabase",
+      "wraps": ["db"]
+    }
   ],
   "connections": [
-    { "id": "users-mobile", "from": "users", "to": "mobile" },
-    { "id": "users-web", "from": "users", "to": "web" },
+    {
+      "id": "users-mobile",
+      "from": "users",
+      "to": "mobile"
+    },
+    {
+      "id": "users-web",
+      "from": "users",
+      "to": "web"
+    },
     {
       "id": "mobile-iap",
       "from": "mobile",
@@ -235,6 +344,27 @@
       "to": "market",
       "label": "HTTPS 行情",
       "variant": "dashed"
+    },
+    {
+      "id": "mw-ratelimit",
+      "from": "middleware",
+      "to": "upstash",
+      "label": "限流計數",
+      "variant": "dashed"
+    },
+    {
+      "id": "services-apple",
+      "from": "services",
+      "to": "apple",
+      "label": "查詢訂閱狀態",
+      "variant": "dashed"
+    },
+    {
+      "id": "routes-revenuecat",
+      "from": "routes",
+      "to": "revenuecat",
+      "label": "刪帳號",
+      "variant": "dashed"
     }
   ],
   "cards": [
@@ -254,6 +384,7 @@
       "items": [
         "每個 Route Handler 自行 auth()，無 userId 回 401",
         "行情 proxy 另在 middleware auth.protect()",
+        "middleware 限流：依使用者（未登入依 IP）每分鐘配額",
         "Services 查詢一律帶 userId"
       ]
     },
@@ -262,6 +393,8 @@
       "title": "訂閱",
       "items": [
         "App Store 通知 → Subscription 表",
+        "購買後／回復購買：後端拿交易 id 向 Apple 核對",
+        "刪帳號一併刪 Subscription 與 RevenueCat customer",
         "PREMIUM_OWNER_USER_IDS 可免購買升級",
         "Web 沒有付費 UI"
       ]

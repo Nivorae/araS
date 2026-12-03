@@ -7,7 +7,7 @@ export const dynamic = "force-static";
 
 // Private, authenticated app routes. Everything else (marketing pages) is open
 // to every crawler, AI included — araS wants maximum AI-search visibility.
-const DISALLOW = ["/api/", "/assets", "/transactions", "/retirement", "/more", "/sso-callback"];
+const DISALLOW = ["/api/", "/assets", "/transactions", "/retirement", "/more"];
 
 export function GET() {
   const body = [

@@ -270,6 +270,7 @@ export default function NewEntryScreen() {
           onPress={() => handleSubItemClick(node, topCat)}
           style={[s.subChip, { backgroundColor: chipBg }]}
           activeOpacity={0.7}
+          accessibilityRole="button"
         >
           <SubIcon size={16} color={topCat.textColor} />
           <Text style={[s.subChipText, { color: topCat.textColor }]}>{node.name}</Text>
@@ -333,10 +334,14 @@ export default function NewEntryScreen() {
         onPress={state.level === "drill" ? handleDrillBack : () => router.back()}
         style={s.backBtn}
         hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+        accessibilityRole="button"
+        accessibilityLabel="返回"
       >
         <ChevronLeft size={24} color="#1c1c1e" />
       </TouchableOpacity>
-      <Text style={s.headerTitle}>{title}</Text>
+      <Text style={s.headerTitle} accessibilityRole="header" maxFontSizeMultiplier={1.3}>
+        {title}
+      </Text>
       <View style={s.placeholder} />
     </View>
   );
@@ -366,7 +371,9 @@ export default function NewEntryScreen() {
   return (
     <SafeAreaView style={s.root}>
       {/* justifyContent 讓整列在這 15% 的區塊裡垂直置中 */}
-      <Pressable style={s.topBlock} onPress={collapseAll}>
+      {/* accessible={false}: otherwise VoiceOver makes the whole block, back
+          button included, one element, and the back button can't be reached. */}
+      <Pressable style={s.topBlock} onPress={collapseAll} accessible={false}>
         {headerBlock}
       </Pressable>
 
@@ -417,8 +424,16 @@ export default function NewEntryScreen() {
                         onPress={() => handleTopCategoryPress(topCat)}
                         style={s.cardTopFill}
                         activeOpacity={0.85}
+                        accessibilityRole="button"
+                        // Spelled out rather than accessibilityState.expanded,
+                        // which RN's iOS bridge speaks in English ("expanded").
+                        accessibilityLabel={isExpanded ? `${topCat.name}，已展開` : topCat.name}
                       >
-                        <Text style={[s.cardTitle, { color: topCat.textColor }]} numberOfLines={1}>
+                        <Text
+                          style={[s.cardTitle, { color: topCat.textColor }]}
+                          numberOfLines={1}
+                          maxFontSizeMultiplier={1.3}
+                        >
                           {topCat.name}
                         </Text>
                       </TouchableOpacity>
@@ -555,6 +570,13 @@ const CARD_WIDTH_RATIO = 0.68;
  * 「有沒有數值寬高」而不是 cover 或圖片本身。
  */
 const CARD_HEIGHT = 360;
+const MIN_CARD_HEIGHT = 160;
+/**
+ * Everything under the cards: the name (marginTop 20 + one line at the 1.3×
+ * text cap, ~28), the dot row (12 + 52) and the 新增 area (28 + 56 + 8). The
+ * cards get whatever height is left, up to CARD_HEIGHT.
+ */
+const DRILL_CHROME_HEIGHT = 48 + 64 + 92;
 
 interface DrillCarouselProps {
   topCat: TopCategory;
@@ -591,99 +613,122 @@ function DrillCarousel({ topCat, items, contentWidth, onSubmit }: DrillCarouselP
     scrollRef.current?.scrollTo({ x: idx * snap, animated: true });
   };
 
+  // At a fixed 360 the cards pushed the name and dots under 新增 on a 320×568
+  // screen (iPhone SE with Display Zoom). No cards until measured, so they
+  // don't paint at 360 first and then jump.
+  const [rootHeight, setRootHeight] = useState(0);
+  const cardHeight = Math.max(
+    MIN_CARD_HEIGHT,
+    Math.min(CARD_HEIGHT, rootHeight - DRILL_CHROME_HEIGHT)
+  );
+  const onRootLayout = (e: LayoutChangeEvent) => {
+    const h = e.nativeEvent.layout.height;
+    setRootHeight((prev) => (Math.abs(prev - h) > 0.5 ? h : prev));
+  };
+
   return (
-    <View style={s.drillRoot}>
+    <View style={s.drillRoot} onLayout={onRootLayout}>
       {/* 卡片與圓圈這組，在按鈕上方的剩餘空間裡置中；submitWrap 獨立在外面，
           高度固定，永遠貼在畫面最底部，不受卡片／圓圈佔多少空間影響。 */}
       <View style={s.drillMiddle}>
-        <Animated.ScrollView
-          ref={scrollRef}
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          decelerationRate="fast"
-          snapToInterval={snap}
-          snapToAlignment="start"
-          contentContainerStyle={{ paddingHorizontal: sidePad }}
-          onScroll={Animated.event([{ nativeEvent: { contentOffset: { x: scrollX } } }], {
-            useNativeDriver: true,
-          })}
-          scrollEventThrottle={16}
-          onMomentumScrollEnd={syncFromOffset}
-          // 拖動幅度太小不會產生慣性、不會觸發 onMomentumScrollEnd，這裡補上
-          // 才不會出現「明明拖到下一張了，選取狀態卻沒跟上」。兩者算出同個 idx
-          // 時 setSelected 是 no-op，重複呼叫沒有副作用。
-          onScrollEndDrag={syncFromOffset}
-          style={s.carousel}
-        >
-          {items.map((node, i) => {
-            const image = DRILL_CARD_IMAGES[node.name];
-            const bg = palette[i] ?? topCat.color;
-            const textColor = contrastText(bg);
-            // 圖片卡是白底置中 logo，跟根畫面的淺色卡同一個問題（跟頁面底色
-            // #f2f2f7 幾乎同色），一律當淺色卡處理、補邊框。
-            const pale = image != null || isPaleColor(bg);
-            const { h, s: sat, l } = hexToHsl(bg);
-            const inputRange = [(i - 1) * snap, i * snap, (i + 1) * snap];
-            const scale = scrollX.interpolate({
-              inputRange,
-              outputRange: [0.88, 1, 0.88],
-              extrapolate: "clamp",
-            });
-            const opacity = scrollX.interpolate({
-              inputRange,
-              outputRange: [0.55, 1, 0.55],
-              extrapolate: "clamp",
-            });
-            return (
-              <Animated.View
-                key={node.name}
-                style={[
-                  s.drillCard,
-                  pale && s.drillCardPale,
-                  {
-                    width: cardWidth,
-                    marginRight: i === items.length - 1 ? 0 : CARD_GAP,
-                    transform: [{ scale }],
-                    opacity,
-                  },
-                ]}
-              >
-                {image != null ? (
-                  // 有現成卡面圖的項目（例如 Line Pay／Apple Pay／街口支付）直接
-                  // 鋪滿卡片，比生成色塊更能一眼認出是哪個服務 —— logo 本身已經
-                  // 足夠識別，不再疊加直排文字。
-                  <Image
-                    source={image}
-                    style={{ width: cardWidth, height: CARD_HEIGHT }}
-                    resizeMode="cover"
-                  />
-                ) : (
-                  <LinearGradient
-                    // 同一色相的深淺兩端，看起來像卡片材質的光澤，而不是純色一片。
-                    colors={[
-                      hslToHex(h, sat, Math.min(l + 12, 92)),
-                      bg,
-                      hslToHex(h, sat, Math.max(l - 10, 8)),
-                    ]}
-                    start={{ x: 0, y: 0 }}
-                    end={{ x: 1, y: 1 }}
-                    style={s.cardGradient}
-                  >
-                    <Text style={[s.cardName, { color: textColor }]}>{node.name}</Text>
-                  </LinearGradient>
-                )}
-              </Animated.View>
-            );
-          })}
-        </Animated.ScrollView>
+        {rootHeight > 0 && (
+          <Animated.ScrollView
+            ref={scrollRef}
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            decelerationRate="fast"
+            snapToInterval={snap}
+            snapToAlignment="start"
+            contentContainerStyle={{ paddingHorizontal: sidePad }}
+            onScroll={Animated.event([{ nativeEvent: { contentOffset: { x: scrollX } } }], {
+              useNativeDriver: true,
+            })}
+            scrollEventThrottle={16}
+            onMomentumScrollEnd={syncFromOffset}
+            // 拖動幅度太小不會產生慣性、不會觸發 onMomentumScrollEnd，這裡補上
+            // 才不會出現「明明拖到下一張了，選取狀態卻沒跟上」。兩者算出同個 idx
+            // 時 setSelected 是 no-op，重複呼叫沒有副作用。
+            onScrollEndDrag={syncFromOffset}
+            style={s.carousel}
+          >
+            {items.map((node, i) => {
+              const image = DRILL_CARD_IMAGES[node.name];
+              const bg = palette[i] ?? topCat.color;
+              const textColor = contrastText(bg);
+              // 圖片卡是白底置中 logo，跟根畫面的淺色卡同一個問題（跟頁面底色
+              // #f2f2f7 幾乎同色），一律當淺色卡處理、補邊框。
+              const pale = image != null || isPaleColor(bg);
+              const { h, s: sat, l } = hexToHsl(bg);
+              const inputRange = [(i - 1) * snap, i * snap, (i + 1) * snap];
+              const scale = scrollX.interpolate({
+                inputRange,
+                outputRange: [0.88, 1, 0.88],
+                extrapolate: "clamp",
+              });
+              const opacity = scrollX.interpolate({
+                inputRange,
+                outputRange: [0.55, 1, 0.55],
+                extrapolate: "clamp",
+              });
+              return (
+                <Animated.View
+                  key={node.name}
+                  style={[
+                    s.drillCard,
+                    pale && s.drillCardPale,
+                    {
+                      width: cardWidth,
+                      height: cardHeight,
+                      marginRight: i === items.length - 1 ? 0 : CARD_GAP,
+                      transform: [{ scale }],
+                      opacity,
+                    },
+                  ]}
+                >
+                  {image != null ? (
+                    // 有現成卡面圖的項目（例如 Line Pay／Apple Pay／街口支付）直接
+                    // 鋪滿卡片，比生成色塊更能一眼認出是哪個服務 —— logo 本身已經
+                    // 足夠識別，不再疊加直排文字。
+                    <Image
+                      source={image}
+                      style={{ width: cardWidth, height: cardHeight }}
+                      resizeMode="cover"
+                    />
+                  ) : (
+                    <LinearGradient
+                      // 同一色相的深淺兩端，看起來像卡片材質的光澤，而不是純色一片。
+                      colors={[
+                        hslToHex(h, sat, Math.min(l + 12, 92)),
+                        bg,
+                        hslToHex(h, sat, Math.max(l - 10, 8)),
+                      ]}
+                      start={{ x: 0, y: 0 }}
+                      end={{ x: 1, y: 1 }}
+                      style={s.cardGradient}
+                    >
+                      <Text style={[s.cardName, { color: textColor }]} maxFontSizeMultiplier={1.3}>
+                        {node.name}
+                      </Text>
+                    </LinearGradient>
+                  )}
+                </Animated.View>
+              );
+            })}
+          </Animated.ScrollView>
+        )}
 
-        <Text style={s.drillItemName}>{items[selected]?.name}</Text>
+        <Text style={s.drillItemName} numberOfLines={1} maxFontSizeMultiplier={1.3}>
+          {items[selected]?.name}
+        </Text>
 
         <View style={s.circleRow}>
+          {/* Selection here was shown only by the ring colour: VoiceOver now
+              hears each dot's name and which one is 已選取. */}
           <ScrollView
             horizontal
             showsHorizontalScrollIndicator={false}
             contentContainerStyle={s.circleRowContent}
+            accessibilityRole="radiogroup"
           >
             {items.map((node, i) => (
               <TouchableOpacity
@@ -691,6 +736,9 @@ function DrillCarousel({ topCat, items, contentWidth, onSubmit }: DrillCarouselP
                 onPress={() => selectIndex(i)}
                 hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
                 style={[s.circleOuter, selected === i && s.circleOuterSelected]}
+                accessibilityRole="radio"
+                accessibilityLabel={node.name}
+                accessibilityState={{ selected: selected === i }}
               >
                 <View style={[s.circle, { backgroundColor: palette[i] ?? topCat.color }]} />
               </TouchableOpacity>
@@ -707,8 +755,11 @@ function DrillCarousel({ topCat, items, contentWidth, onSubmit }: DrillCarouselP
           }}
           style={s.submitBtn}
           activeOpacity={0.85}
+          accessibilityRole="button"
         >
-          <Text style={s.submitText}>新增</Text>
+          <Text style={s.submitText} maxFontSizeMultiplier={1.3}>
+            新增
+          </Text>
         </TouchableOpacity>
       </View>
     </View>
@@ -810,7 +861,6 @@ const s = StyleSheet.create({
   drillMiddle: { flex: 1, justifyContent: "center" },
   carousel: { flexGrow: 0 },
   drillCard: {
-    height: CARD_HEIGHT,
     borderRadius: 28,
     overflow: "hidden",
     shadowColor: "#000",

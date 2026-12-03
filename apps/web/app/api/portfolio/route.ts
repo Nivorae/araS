@@ -3,6 +3,7 @@ import { auth } from "@clerk/nextjs/server";
 import { CreatePortfolioItemSchema } from "@repo/shared";
 import { portfolioService } from "@/services/portfolio.service";
 import { ok, err, handleError } from "@/lib/api-response";
+import { readJson } from "@/lib/read-json";
 import { logSecurityEvent } from "@/lib/security-log";
 
 export async function GET() {
@@ -26,7 +27,7 @@ export async function POST(req: NextRequest) {
       logSecurityEvent({ type: "auth_fail", resource: "/api/portfolio" });
       return err("UNAUTHORIZED", "Authentication required", 401);
     }
-    const data = CreatePortfolioItemSchema.parse(await req.json());
+    const data = CreatePortfolioItemSchema.parse(await readJson(req));
     const item = await portfolioService.create(data, userId);
     return ok(item, 201);
   } catch (e) {

@@ -56,10 +56,91 @@ describe("AccountFormPage — mobile EntryForm modes", () => {
     vi.clearAllMocks();
     addEntry.mockResolvedValue(undefined);
     updateEntry.mockResolvedValue(undefined);
+    refreshEntries.mockResolvedValue(undefined);
+  });
+
+  const liability = {
+    topCategory: "負債",
+    isLiability: true,
+    categoryColor: "#C7C7D4",
+  } as const;
+
+  it("add-record 還款 lowers a liability, and not below what is owed", async () => {
+    const card = {
+      ...cash,
+      id: "c1",
+      name: "信用卡",
+      topCategory: "負債",
+      subCategory: "信用卡",
+      value: 3000,
+    } as Entry;
+    const { onSaved } = renderForm({
+      ...liability,
+      entry: card,
+      addRecord: true,
+      subCategoryName: "信用卡",
+    });
+    fireEvent.click(screen.getByRole("tab", { name: "還款" }));
+    fireEvent.change(screen.getByLabelText("新增金額"), { target: { value: "5000" } });
+    fireEvent.click(screen.getByRole("button", { name: "新增" }));
+    expect(await screen.findByText("還款金額超過目前負債")).toBeInTheDocument();
+    expect(updateEntry).not.toHaveBeenCalled();
+
+    fireEvent.change(screen.getByLabelText("新增金額"), { target: { value: "1000" } });
+    expect(screen.getByTestId("entry-preview")).toHaveTextContent("$2,000");
+    fireEvent.click(screen.getByRole("button", { name: "新增" }));
+    await waitFor(() => expect(onSaved).toHaveBeenCalled());
+    // The change, not a new total from the cached 3000 — see the next test.
+    expect(updateEntry).toHaveBeenCalledWith("c1", expect.objectContaining({ delta: -1000 }));
+    expect(updateEntry.mock.lastCall![1]).not.toHaveProperty("value");
+  });
+
+  it("editing a loan shows the current balance and sends it only when changed", async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ success: true, data: {} }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const loanEntry = {
+      ...cash,
+      id: "l1",
+      name: "房貸",
+      topCategory: "負債",
+      subCategory: "貸款",
+      value: 5_800_000,
+      loan: {
+        id: "loan1",
+        entryId: "l1",
+        loanName: "房貸",
+        totalAmount: 6_000_000,
+        annualInterestRate: 2,
+        termMonths: 360,
+        startDate: "2026-01-01T00:00:00.000Z",
+        gracePeriodMonths: 0,
+        repaymentType: "principal_interest",
+        overrideTermMonths: null,
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+      },
+    } as Entry;
+    const { onSaved } = renderForm({ ...liability, entry: loanEntry, subCategoryName: "貸款" });
+    expect(screen.getByText("目前貸款餘額")).toBeInTheDocument();
+    expect(screen.getByDisplayValue("5800000")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "儲存" }));
+    await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
+    const untouched = JSON.parse(fetchMock.mock.calls[0]![1].body);
+    expect(untouched).not.toHaveProperty("balance");
+    expect(untouched).not.toHaveProperty("totalAmount");
+
+    fireEvent.change(screen.getByDisplayValue("5800000"), { target: { value: "5700000" } });
+    fireEvent.click(screen.getByRole("button", { name: "儲存" }));
+    await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(2));
+    expect(JSON.parse(fetchMock.mock.calls[1]![1].body)).toMatchObject({ balance: 5_700_000 });
   });
   afterEach(() => vi.unstubAllGlobals());
 
-  it("add-record 支出 subtracts from the balance and back-dates the record", async () => {
+  it("add-record 支出 sends the change, back-dated, and previews the new balance", async () => {
     const { onSaved } = renderForm({ entry: cash, addRecord: true });
     expect(screen.getByText("新增記錄")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("tab", { name: "支出" }));
@@ -67,13 +148,16 @@ describe("AccountFormPage — mobile EntryForm modes", () => {
     expect(screen.getByTestId("entry-preview")).toHaveTextContent("$700");
     fireEvent.click(screen.getByRole("button", { name: "新增" }));
     await waitFor(() => expect(onSaved).toHaveBeenCalled());
+    // A total (700) computed from this screen's cached 1000 would erase anything
+    // another device recorded since; the server applies the change to what it holds.
     expect(updateEntry).toHaveBeenCalledWith(
       "e1",
       expect.objectContaining({
-        value: 700,
+        delta: -300,
         createdAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
       })
     );
+    expect(updateEntry.mock.lastCall![1]).not.toHaveProperty("value");
     expect(addEntry).not.toHaveBeenCalled();
   });
 
@@ -150,7 +234,7 @@ describe("AccountFormPage — mobile EntryForm modes", () => {
     await waitFor(() => expect(onSaved).toHaveBeenCalled());
     expect(updateEntry).toHaveBeenCalledWith(
       "e1",
-      expect.objectContaining({ value: 3500, units: 25, pricePerShare: 100, stockCode: "0050" })
+      expect.objectContaining({ delta: 2500, units: 25, pricePerShare: 100, stockCode: "0050" })
     );
   });
 });

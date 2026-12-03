@@ -2,12 +2,16 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Calculator, Check, ChevronLeft, ChevronRight } from "lucide-react";
+import { useShallow } from "zustand/react/shallow";
 import type { Entry } from "@repo/shared";
 import { FREE_ENTRY_LIMIT } from "@repo/shared";
 import { Spinner } from "../ui/Spinner";
 import { BankLogo } from "../ui/BankLogo";
 import { DateField } from "../ui/DatePickerSheet";
 import { useFinanceStore } from "../../store/useFinanceStore";
+import { useModalLayer } from "../../hooks/useModalLayer";
+import { apiRequest, errorMessage, readJsonIfOk } from "../../lib/api-client";
+import { textOnColor } from "./categoryConfig";
 import { StockPickerPage, type StockItem } from "./StockPickerPage";
 import { BankPickerPage, BANKS, type BankItem } from "./BankPickerPage";
 import { LoanFormFields, type LoanFormValues } from "./LoanFormFields";
@@ -91,7 +95,8 @@ function defaultLoanValues(): LoanFormValues {
 
 /** Keep digits and one decimal point, capped at `max` characters. */
 function amountInput(raw: string, max = MAX_AMOUNT_LENGTH): string {
-  const cleaned = raw.replace(/[^\d.]/g, "");
+  // NFKC first: full-width IME digits ("１２３") would otherwise be stripped.
+  const cleaned = raw.normalize("NFKC").replace(/[^\d.]/g, "");
   const dot = cleaned.indexOf(".");
   const one =
     dot === -1 ? cleaned : cleaned.slice(0, dot + 1) + cleaned.slice(dot + 1).replace(/\./g, "");
@@ -175,7 +180,17 @@ export function AccountFormPage({
   isLiability = false,
 }: Props) {
   const { addEntry, updateEntry, setEntryIncludeInChart, refreshEntries, entries } =
-    useFinanceStore();
+    useFinanceStore(
+      useShallow((s) => ({
+        addEntry: s.addEntry,
+        updateEntry: s.updateEntry,
+        setEntryIncludeInChart: s.setEntryIncludeInChart,
+        refreshEntries: s.refreshEntries,
+        entries: s.entries,
+      }))
+    );
+  const pageRef = useRef<HTMLDivElement>(null);
+  useModalLayer(open, pageRef, { onEscape: onClose });
 
   const isEdit = !!entry;
   const isInvestment = topCategory === "投資" && INVESTMENT_CATEGORIES.includes(subCategoryName);
@@ -210,9 +225,10 @@ export function AccountFormPage({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [balance, setBalance] = useState("");
-  // 收入/支出 — asset entries in add-record mode only; liabilities keep 增加負債.
+  // Add-record direction. Assets: 收入 / 支出. Liabilities (balance = amount
+  // owed): 新增負債 / 還款, where 還款 lowers what's owed.
   const [recordType, setRecordType] = useState<"income" | "expense">("income");
-  const isExpenseRecord = addRecord && !isLiability && recordType === "expense";
+  const isExpenseRecord = addRecord && recordType === "expense";
 
   const [units, setUnits] = useState("");
   const [selectedStock, setSelectedStock] = useState<StockItem | null>(null);
@@ -244,8 +260,8 @@ export function AccountFormPage({
     setPriceLoading(true);
     try {
       const res = await fetch(`/api/stocks/price?symbol=${encodeURIComponent(yfSymbol)}`);
-      const data = await res.json();
-      if (token !== quoteToken.current || typeof data?.price !== "number") return;
+      const data = (await readJsonIfOk(res)) as { price?: unknown; currency?: unknown } | null;
+      if (token !== quoteToken.current || !data || typeof data.price !== "number") return;
       const c = typeof data.currency === "string" ? data.currency : "TWD";
       setQuoteCurrency(c);
       const rate = await fetchTwdRate(c);
@@ -257,7 +273,7 @@ export function AccountFormPage({
         setExchangeRate(1);
         return;
       }
-      setOriginalPrice(data.price);
+      setOriginalPrice(data.price as number);
       setCurrency(c);
       setExchangeRate(rate);
     } catch {
@@ -303,7 +319,9 @@ export function AccountFormPage({
       initialLoan
         ? {
             loanName: initialLoan.loanName,
-            totalAmount: String(initialLoan.totalAmount),
+            // Editing shows the CURRENT balance (the entry's value), not the
+            // principal saved at creation; it is sent back only if changed.
+            totalAmount: String(entry?.value ?? initialLoan.totalAmount),
             annualInterestRate: String(initialLoan.annualInterestRate),
             termMonths: String(initialLoan.termMonths),
             startDate: initialLoan.startDate.slice(0, 10),
@@ -343,23 +361,17 @@ export function AccountFormPage({
   const finalName = isLoan
     ? loanValues.loanName.trim() || subCategoryName
     : name.trim() || selectedStock?.name || subCategoryName;
+  // The signed amount typed in: the whole balance for a new entry, the change
+  // for an added record.
+  const enteredAmount = useMemo(() => {
+    const typedBalance = parseFloat(balance) || 0;
+    return isInvestment ? computedValue : isExpenseRecord ? -typedBalance : typedBalance;
+  }, [balance, isInvestment, computedValue, isExpenseRecord]);
   const finalValue = useMemo(() => {
     if (isLoan) return parseFloat(loanValues.totalAmount) || 0;
     if (editBasicInfoOnly) return null;
-    const typedBalance = parseFloat(balance) || 0;
-    const entered = isInvestment ? computedValue : isExpenseRecord ? -typedBalance : typedBalance;
-    return addRecord ? baseValue + entered : entered;
-  }, [
-    isLoan,
-    loanValues.totalAmount,
-    editBasicInfoOnly,
-    balance,
-    isInvestment,
-    computedValue,
-    isExpenseRecord,
-    addRecord,
-    baseValue,
-  ]);
+    return addRecord ? baseValue + enteredAmount : enteredAmount;
+  }, [isLoan, loanValues.totalAmount, editBasicInfoOnly, enteredAmount, addRecord, baseValue]);
   const finalDate = isLoan ? loanValues.startDate : date;
 
   // ── Handlers ─────────────────────────────────────────────────────────────────
@@ -394,14 +406,16 @@ export function AccountFormPage({
     } catch (e) {
       if (chartToggleToken.current !== token) return;
       setIncludeInChart(!next);
-      setError(e instanceof Error ? e.message : "納入圖表設定儲存失敗");
+      setError(errorMessage(e, "納入圖表設定儲存失敗"));
     }
   };
 
   const validateLoan = (): boolean => {
     const errs: Partial<Record<keyof LoanFormValues, string>> = {};
-    if (!loanValues.totalAmount || parseFloat(loanValues.totalAmount) <= 0)
-      errs.totalAmount = "請輸入貸款金額";
+    const amount = parseFloat(loanValues.totalAmount);
+    // A balance may be paid down to 0; a new loan needs a principal.
+    if (isNaN(amount) || (initialLoan ? amount < 0 : amount <= 0))
+      errs.totalAmount = initialLoan ? "請輸入目前貸款餘額" : "請輸入貸款金額";
     if (!loanValues.annualInterestRate || parseFloat(loanValues.annualInterestRate) < 0)
       errs.annualInterestRate = "請輸入年利率";
     if (!loanValues.termMonths || parseInt(loanValues.termMonths) <= 0)
@@ -426,6 +440,10 @@ export function AccountFormPage({
       setError(`請輸入${getBalanceLabel(topCategory)}`);
       return false;
     }
+    if (addRecord && finalValue !== null && finalValue < 0) {
+      setError(isLiability ? "還款金額超過目前負債" : "支出金額超過目前餘額");
+      return false;
+    }
     setError(null);
     return true;
   };
@@ -438,9 +456,9 @@ export function AccountFormPage({
     setSubmitting(true);
     try {
       if (isLoan) {
+        const amount = parseFloat(loanValues.totalAmount) || 0;
         const loanPayload = {
           loanName: loanValues.loanName.trim() || subCategoryName,
-          totalAmount: parseFloat(loanValues.totalAmount) || 0,
           annualInterestRate: parseFloat(loanValues.annualInterestRate) || 0,
           termMonths: parseInt(loanValues.termMonths) || 0,
           startDate: new Date(loanValues.startDate).toISOString(),
@@ -448,24 +466,42 @@ export function AccountFormPage({
           repaymentType: loanValues.repaymentType,
         };
         // Editing PATCHes the loan in place — POSTing would create a duplicate.
-        const res = initialLoan
-          ? await fetch(`/api/loans/${initialLoan.id}`, {
+        // The balance goes only when changed, so an untouched field can't
+        // overwrite repayments recorded since the form opened.
+        if (initialLoan) {
+          await apiRequest(
+            `/api/loans/${initialLoan.id}`,
+            {
               method: "PATCH",
               headers: { "Content-Type": "application/json" },
-              body: JSON.stringify(loanPayload),
-            })
-          : await fetch("/api/loans", {
+              body: JSON.stringify({
+                ...loanPayload,
+                ...(amount !== (entry?.value ?? initialLoan.totalAmount)
+                  ? { balance: amount }
+                  : {}),
+              }),
+            },
+            "貸款儲存失敗"
+          );
+        } else {
+          await apiRequest(
+            "/api/loans",
+            {
               method: "POST",
               headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ ...loanPayload, category: subCategoryName, includeInChart }),
-            });
-        const json = await res.json().catch(() => null);
-        if (!res.ok || !json?.success) {
-          throw Object.assign(new Error(json?.error?.message ?? "貸款儲存失敗"), {
-            code: json?.error?.code as string | undefined,
-          });
+              body: JSON.stringify({
+                ...loanPayload,
+                totalAmount: amount,
+                category: subCategoryName,
+                includeInChart,
+              }),
+            },
+            "貸款儲存失敗"
+          );
         }
-        await refreshEntries();
+        // Saved already — a failed read-back must not report it as failed and
+        // invite a duplicate; the list catches up on the next refresh.
+        await refreshEntries().catch(() => {});
       } else if (editBasicInfoOnly && entry) {
         // No `value` → the backend writes no history line; the balance is untouched.
         await updateEntry(entry.id, {
@@ -474,7 +510,6 @@ export function AccountFormPage({
           ...(isBankCard && selectedBank ? { bankCode: selectedBank.code } : {}),
         });
       } else {
-        const value = finalValue!;
         // In amount mode `units` is derived from cost ÷ price so the share count
         // (and P&L) stays right.
         const unitsParsed = hasStockPicker ? derivedUnits || undefined : undefined;
@@ -484,7 +519,6 @@ export function AccountFormPage({
           name: finalName,
           topCategory,
           subCategory: subCategoryName,
-          value,
           includeInChart,
           note: note.trim() || undefined,
           ...(hasStockPicker && selectedStock ? { stockCode: selectedStock.code } : {}),
@@ -493,10 +527,15 @@ export function AccountFormPage({
           ...(isBankCard && selectedBank ? { bankCode: selectedBank.code } : {}),
         };
         if (isEdit && entry) {
-          // Back-date the appended record when adding to an existing entry.
-          await updateEntry(entry.id, { ...payload, ...(addRecord ? { createdAt: date } : {}) });
+          // An added record sends the change, back-dated to the chosen day. A new
+          // total from this screen's cached balance would overwrite anything
+          // recorded on another device since the list was loaded.
+          await updateEntry(entry.id, {
+            ...payload,
+            ...(addRecord ? { delta: enteredAmount, createdAt: date } : { value: finalValue! }),
+          });
         } else {
-          await addEntry({ ...payload, createdAt: date });
+          await addEntry({ ...payload, value: finalValue!, createdAt: date });
         }
       }
       onSaved();
@@ -506,7 +545,7 @@ export function AccountFormPage({
         promptMobileApp(ENTRY_LIMIT_MESSAGE);
         return;
       }
-      setError(e instanceof Error ? e.message : "儲存失敗，請重試");
+      setError(errorMessage(e, "儲存失敗，請重試"));
     } finally {
       setSubmitting(false);
     }
@@ -514,14 +553,25 @@ export function AccountFormPage({
 
   // ── Render ───────────────────────────────────────────────────────────────────
   const accentColor = categoryColor.toUpperCase() === "#FFFFFF" ? "#374254" : categoryColor;
+  // 負債's pale card takes dark text; white on it is 1.67:1.
+  const onAccent = textOnColor(accentColor);
+  const title = addRecord ? "新增記錄" : editBasicInfoOnly ? "編輯帳戶" : "帳戶";
   const stockLocked = isEdit;
   const unitsLabel = getUnitsLabel(subCategoryName);
-  const negative = isLiability || isExpenseRecord;
+  // The red "−" marks money going out: a liability's balance, or in
+  // add-record mode an 支出 / 還款 entry.
+  const negative = addRecord ? isExpenseRecord : isLiability;
 
   return (
     <>
       <div
-        className={`fixed inset-0 z-[70] overflow-y-auto bg-[#f2f2f7] transition-transform duration-300 ease-in-out ${
+        ref={pageRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+        tabIndex={-1}
+        inert={!open}
+        className={`fixed inset-0 z-[70] overflow-y-auto bg-[#f2f2f7] transition-transform duration-300 ease-in-out outline-none ${
           open ? "translate-x-0" : "pointer-events-none translate-x-full"
         }`}
         aria-hidden={!open}
@@ -530,77 +580,422 @@ export function AccountFormPage({
           {/* Nav row: back · centred title · sub-category badge */}
           <div className="flex items-center justify-between pt-1 pb-4">
             <button
+              type="button"
               onClick={onClose}
               aria-label="返回"
-              className="flex h-10 w-10 cursor-pointer items-center justify-center active:opacity-60"
+              className="flex h-11 w-11 cursor-pointer items-center justify-center active:opacity-60"
             >
               <ChevronLeft size={20} className="text-[#1c1c1e]" />
             </button>
-            <p className="text-[22px] font-bold text-[#1c1c1e]">
-              {addRecord ? "新增記錄" : editBasicInfoOnly ? "編輯帳戶" : "帳戶"}
-            </p>
+            <p className="text-[22px] font-bold text-[#1c1c1e]">{title}</p>
             <span className="rounded-full bg-[#66788E] px-2.5 py-1 text-[11px] font-bold text-white">
               {subCategoryName}
             </span>
           </div>
 
-          {/* Preview card — mirrors the fields below and carries the save action */}
-          <div
-            className="mb-4 flex items-center justify-between rounded-[20px] px-5 py-[18px]"
-            style={{ backgroundColor: accentColor }}
-            data-testid="entry-preview"
+          {/* A form so Enter in any field saves, like the button in the preview card. */}
+          <form
+            noValidate
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleSubmit();
+            }}
           >
-            <div className="flex min-w-0 flex-1 flex-col gap-1">
-              <p className="truncate text-[17px] font-bold text-white">{finalName}</p>
-              {finalValue !== null && (
-                <p className="text-[24px] font-extrabold text-white">
-                  {formatCurrency(finalValue)}
-                </p>
-              )}
-              {hasStockPicker && (
-                <p className="text-[12px] font-semibold text-white/90">
-                  {`${isCrypto ? "幣價" : "股價"} ${formatCurrency(priceTWD)} · ${unitsLabel} ${
-                    derivedUnits > 0
-                      ? derivedUnits.toLocaleString("zh-TW", { maximumFractionDigits: 4 })
-                      : "--"
-                  }`}
-                </p>
-              )}
-              <p className="text-[12px] text-white/75">{formatDisplayDate(finalDate)}</p>
+            {/* Preview card — mirrors the fields below and carries the save action.
+              Text takes the full card text colour: even white at 75% fails on
+              投資's #66788E. */}
+            <div
+              className="mb-4 flex items-center justify-between rounded-[20px] px-5 py-[18px]"
+              style={{ backgroundColor: accentColor, color: onAccent }}
+              data-testid="entry-preview"
+            >
+              <div className="flex min-w-0 flex-1 flex-col gap-1">
+                <p className="truncate text-[17px] font-bold">{finalName}</p>
+                {finalValue !== null && (
+                  <p className="text-[24px] font-extrabold">{formatCurrency(finalValue)}</p>
+                )}
+                {hasStockPicker && (
+                  <p className="text-[12px] font-semibold">
+                    {`${isCrypto ? "幣價" : "股價"} ${formatCurrency(priceTWD)} · ${unitsLabel} ${
+                      derivedUnits > 0
+                        ? derivedUnits.toLocaleString("zh-TW", { maximumFractionDigits: 4 })
+                        : "--"
+                    }`}
+                  </p>
+                )}
+                <p className="text-[12px]">{formatDisplayDate(finalDate)}</p>
+              </div>
+              <div className="ml-3 flex flex-col items-center gap-1.5">
+                {includeInChart && (
+                  <span className="flex items-center gap-1 rounded-full bg-white/[0.22] px-2.5 py-1 text-[11px] font-bold">
+                    圖表
+                    <Check size={12} strokeWidth={3} />
+                  </span>
+                )}
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="flex h-11 min-w-11 cursor-pointer items-center justify-center text-[15px] font-bold disabled:opacity-40"
+                >
+                  {/* 只改基本資料時寫「新增」會讓人以為不用存、切了就生效。 */}
+                  {submitting ? (
+                    <Spinner size={18} label="儲存中" />
+                  ) : editBasicInfoOnly || initialLoan ? (
+                    "儲存"
+                  ) : (
+                    "新增"
+                  )}
+                </button>
+              </div>
             </div>
-            <div className="ml-3 flex flex-col items-center gap-1.5">
-              {includeInChart && (
-                <span className="flex items-center gap-1 rounded-full bg-white/[0.22] px-2.5 py-1 text-[11px] font-bold text-white">
-                  圖表
-                  <Check size={12} strokeWidth={3} />
-                </span>
-              )}
-              <button
-                onClick={handleSubmit}
-                disabled={submitting}
-                className="flex h-10 min-w-10 cursor-pointer items-center justify-center text-[15px] font-bold text-white disabled:opacity-40"
-              >
-                {/* 只改基本資料時寫「新增」會讓人以為不用存、切了就生效。 */}
-                {submitting ? <Spinner size={18} /> : editBasicInfoOnly ? "儲存" : "新增"}
-              </button>
-            </div>
-          </div>
 
-          {/* Main form card */}
-          <div className="overflow-hidden rounded-2xl bg-white shadow-sm">
-            {!editBasicInfoOnly &&
-              (isLoan ? (
+            {/* Right under the save action, not ~800px below it at the end of the form. */}
+            {error != null && (
+              <p role="alert" className="-mt-1 mb-3 text-center text-[13px] text-[#ff3b30]">
+                {error}
+              </p>
+            )}
+
+            {/* Main form card */}
+            <div className="overflow-hidden rounded-2xl bg-white shadow-sm">
+              {!editBasicInfoOnly &&
+                (isLoan ? (
+                  <>
+                    <LoanFormFields
+                      amountLabel={initialLoan ? "目前貸款餘額" : "貸款金額"}
+                      values={loanValues}
+                      color={categoryColor}
+                      onChange={(v) => {
+                        setLoanValues(v);
+                        setLoanErrors({});
+                      }}
+                      errors={loanErrors}
+                    />
+                    <div className="mx-5 h-px bg-[#f2f2f7]" />
+                    <div className="flex items-center justify-between px-5 py-4">
+                      <p className="text-[16px] font-medium text-[#1c1c1e]">納入圖表</p>
+                      <Toggle
+                        checked={includeInChart}
+                        onChange={(v) => void handleIncludeInChartChange(v)}
+                        label="納入圖表"
+                      />
+                    </div>
+                  </>
+                ) : isInvestment ? (
+                  <>
+                    {hasStockPicker && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => !stockLocked && setShowStockPicker(true)}
+                          disabled={stockLocked}
+                          className="flex w-full cursor-pointer items-center justify-between px-5 py-4 active:bg-[#f2f2f7] disabled:cursor-default disabled:opacity-60"
+                        >
+                          <p className="text-[16px] font-medium text-[#1c1c1e]">選擇標的</p>
+                          <div className="flex items-center gap-2">
+                            {selectedStock ? (
+                              <div className="text-right">
+                                <p className="text-[15px] font-bold text-[#1c1c1e]">
+                                  {selectedStock.code}
+                                </p>
+                                <p className="max-w-[140px] truncate text-[12px] text-[#8e8e93]">
+                                  {selectedStock.name}
+                                </p>
+                              </div>
+                            ) : (
+                              <p className="text-[15px] text-[#c7c7cc]">未選擇</p>
+                            )}
+                            {!stockLocked && <ChevronRight size={16} className="text-[#c7c7cc]" />}
+                          </div>
+                        </button>
+                        <div className="mx-5 h-px bg-[#f2f2f7]" />
+                        <SegmentRow
+                          options={[
+                            { value: "units", label: isCrypto ? "依數量" : "依股數" },
+                            { value: "amount", label: "依金額" },
+                          ]}
+                          value={inputMode}
+                          onChange={(m) => {
+                            setInputMode(m);
+                            setError(null);
+                          }}
+                        />
+                      </>
+                    )}
+
+                    {hasStockPicker ? (
+                      <div className="flex divide-x divide-[#f2f2f7]">
+                        {/* Left: price */}
+                        <div className="w-1/2 min-w-0 px-5 py-4">
+                          <div className="mb-1.5 flex items-center justify-between">
+                            <p className="text-[12px] text-[#8e8e93]">
+                              {isCrypto ? "幣價" : "股價"}
+                            </p>
+                            {selectedStock && !isPriceManual && (
+                              <button
+                                type="button"
+                                onClick={refreshPrice}
+                                disabled={priceLoading}
+                                className="cursor-pointer text-[12px] font-semibold text-[#374254]"
+                              >
+                                {priceLoading ? "更新中…" : "更新"}
+                              </button>
+                            )}
+                          </div>
+                          {isPriceManual ? (
+                            <div className="flex items-center gap-2">
+                              <input
+                                type="text"
+                                inputMode="decimal"
+                                value={manualPriceStr}
+                                onChange={(e) => setManualPriceStr(amountInput(e.target.value, 20))}
+                                placeholder="0.00"
+                                aria-label="手動股價"
+                                className="min-w-0 flex-1 bg-transparent text-[20px] font-semibold text-[#1c1c1e] outline-none placeholder:text-[#c7c7cc]"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => setIsPriceManual(false)}
+                                className="shrink-0 cursor-pointer text-[12px] text-[#374254]"
+                              >
+                                自動
+                              </button>
+                            </div>
+                          ) : priceLoading ? (
+                            <p className="mt-1 text-[14px] text-[#8e8e93]">查詢中…</p>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setIsPriceManual(true);
+                                setManualPriceStr(originalPrice > 0 ? String(originalPrice) : "");
+                              }}
+                              className="w-full cursor-pointer text-left"
+                            >
+                              <p className="text-[20px] font-semibold text-[#1c1c1e]">
+                                {originalPrice > 0
+                                  ? originalPrice.toLocaleString("zh-TW", {
+                                      maximumFractionDigits: 6,
+                                    })
+                                  : "--"}
+                              </p>
+                              {currency !== "TWD" && originalPrice > 0 && (
+                                <p className="mt-0.5 text-[11px] text-[#8e8e93]">
+                                  {currency} × {exchangeRate.toFixed(2)}
+                                </p>
+                              )}
+                              <p className="mt-0.5 text-[11px] text-[#374254]">手動輸入</p>
+                            </button>
+                          )}
+                        </div>
+                        {/* Right: units or amount */}
+                        <div className="w-1/2 min-w-0 px-5 py-4">
+                          {inputMode === "amount" ? (
+                            <>
+                              <div className="mb-1.5 flex items-center justify-between">
+                                <p className="text-[12px] text-[#8e8e93]">投入金額 (TWD)</p>
+                                {hasFxCalculator && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setShowFxCalculator(true)}
+                                    aria-label="換匯計算機"
+                                    className="cursor-pointer text-[#8e8e93] active:opacity-60"
+                                  >
+                                    <Calculator size={16} />
+                                  </button>
+                                )}
+                              </div>
+                              <input
+                                type="text"
+                                inputMode="decimal"
+                                value={amountStr}
+                                onChange={(e) => {
+                                  setAmountStr(amountInput(e.target.value));
+                                  setError(null);
+                                }}
+                                placeholder="0"
+                                aria-label="投入金額"
+                                className="w-full bg-transparent text-[20px] font-semibold text-[#1c1c1e] outline-none placeholder:text-[#c7c7cc]"
+                              />
+                            </>
+                          ) : (
+                            <>
+                              <p className="mb-1.5 text-[12px] text-[#8e8e93]">{unitsLabel}</p>
+                              <input
+                                type="text"
+                                inputMode="decimal"
+                                value={units}
+                                onChange={(e) => {
+                                  setUnits(amountInput(e.target.value, 20));
+                                  setError(null);
+                                }}
+                                placeholder="0"
+                                aria-label={unitsLabel}
+                                className="w-full bg-transparent text-[20px] font-semibold text-[#1c1c1e] outline-none placeholder:text-[#c7c7cc]"
+                              />
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="flex items-center justify-between px-5 py-4">
+                        <p className="text-[16px] font-medium text-[#1c1c1e]">{unitsLabel}</p>
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="text"
+                            inputMode="decimal"
+                            value={units}
+                            onChange={(e) => {
+                              setUnits(amountInput(e.target.value));
+                              setError(null);
+                            }}
+                            placeholder="0"
+                            aria-label={unitsLabel}
+                            className="w-28 bg-transparent text-right text-[20px] font-semibold text-[#1c1c1e] outline-none placeholder:text-[#c7c7cc]"
+                          />
+                          <span className="rounded-full bg-[#66788E] px-2.5 py-1 text-[11px] font-bold text-white">
+                            TWD
+                          </span>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Computed chip — the counterpart of what's typed */}
+                    <div className="flex w-full items-center px-5 pb-4">
+                      <div className="rounded-lg bg-[#f2f2f7] px-3 py-1.5">
+                        {hasStockPicker && inputMode === "amount" ? (
+                          <span className="text-[13px] text-[#8e8e93]">
+                            ≈{" "}
+                            <span className="font-semibold text-[#1c1c1e]">
+                              {derivedUnits > 0
+                                ? derivedUnits.toLocaleString("zh-TW", { maximumFractionDigits: 4 })
+                                : "--"}
+                            </span>{" "}
+                            {unitsLabel}
+                          </span>
+                        ) : (
+                          <span className="text-[13px] text-[#8e8e93]">
+                            = TWD{" "}
+                            <span className="font-semibold text-[#1c1c1e]">
+                              {Math.round(computedValue).toLocaleString("zh-TW")}
+                            </span>
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    {addRecord && (
+                      <SegmentRow
+                        options={
+                          isLiability
+                            ? [
+                                { value: "income", label: "新增負債" },
+                                { value: "expense", label: "還款" },
+                              ]
+                            : [
+                                { value: "income", label: "收入" },
+                                { value: "expense", label: "支出" },
+                              ]
+                        }
+                        value={recordType}
+                        onChange={(t) => {
+                          setRecordType(t);
+                          setError(null);
+                        }}
+                      />
+                    )}
+                    <div className="flex items-center justify-between px-5 py-4">
+                      <p className="text-[16px] font-medium text-[#1c1c1e]">
+                        {addRecord ? "新增金額" : getBalanceLabel(topCategory)}
+                      </p>
+                      <div className="flex items-center gap-2">
+                        {negative && (
+                          <span className="text-[20px] font-semibold text-[#ff3b30]">−</span>
+                        )}
+                        <input
+                          type="text"
+                          inputMode="decimal"
+                          value={balance}
+                          onChange={(e) => {
+                            setBalance(amountInput(e.target.value));
+                            setError(null);
+                          }}
+                          placeholder="0"
+                          aria-label={addRecord ? "新增金額" : getBalanceLabel(topCategory)}
+                          className={`w-28 bg-transparent text-right text-[20px] font-semibold outline-none placeholder:text-[#c7c7cc] ${
+                            negative ? "text-[#ff3b30]" : "text-[#1c1c1e]"
+                          }`}
+                        />
+                        <span
+                          className={`rounded-full px-2.5 py-1 text-[11px] font-bold text-white ${
+                            negative ? "bg-[#ff3b30]" : "bg-[#66788E]"
+                          }`}
+                        >
+                          TWD
+                        </span>
+                      </div>
+                    </div>
+                  </>
+                ))}
+
+              {!isLoan && !editBasicInfoOnly && <div className="mx-5 h-px bg-[#f2f2f7]" />}
+
+              {/* Bank icon (金融卡) — fixed at creation, so hidden when appending */}
+              {isBankCard && !isLoan && !addRecord && (
                 <>
-                  <LoanFormFields
-                    values={loanValues}
-                    color={categoryColor}
-                    onChange={(v) => {
-                      setLoanValues(v);
-                      setLoanErrors({});
-                    }}
-                    errors={loanErrors}
-                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowBankPicker(true)}
+                    className="flex w-full cursor-pointer items-center justify-between px-5 py-4 active:bg-[#f2f2f7]"
+                  >
+                    <p className="text-[16px] font-medium text-[#1c1c1e]">銀行圖示</p>
+                    <div className="flex items-center gap-2">
+                      {selectedBank ? (
+                        <span className="flex items-center gap-1.5">
+                          <BankLogo code={selectedBank.code} name={selectedBank.name} size={28} />
+                          <span className="text-[15px] text-[#374254]">{selectedBank.name}</span>
+                        </span>
+                      ) : (
+                        <span className="text-[15px] text-[#c7c7cc]">未選擇</span>
+                      )}
+                      <ChevronRight size={16} className="text-[#c7c7cc]" />
+                    </div>
+                  </button>
                   <div className="mx-5 h-px bg-[#f2f2f7]" />
+                </>
+              )}
+
+              {!isLoan && (
+                <>
+                  {!addRecord && (
+                    <label className="flex items-center justify-between px-5 py-4">
+                      <span className="shrink-0 text-[16px] font-medium text-[#1c1c1e]">
+                        帳戶名稱
+                      </span>
+                      <input
+                        type="text"
+                        value={name}
+                        onChange={(e) => setName(e.target.value)}
+                        placeholder={`自訂名稱，預設為${subCategoryName}`}
+                        className="ml-4 min-w-0 flex-1 bg-transparent text-right text-[16px] text-[#1c1c1e] outline-none placeholder:text-[#c7c7cc]"
+                      />
+                    </label>
+                  )}
+
+                  {/* Date — new entries and appended records (back-dating) */}
+                  {(!isEdit || addRecord) && (
+                    <>
+                      <div className="mx-5 h-px bg-[#f2f2f7]" />
+                      <div className="flex items-center justify-between px-5 py-4">
+                        <p className="shrink-0 text-[16px] font-medium text-[#1c1c1e]">日期</p>
+                        <DateField value={date} onChange={setDate} ariaLabel="日期" />
+                      </div>
+                    </>
+                  )}
+
+                  {!addRecord && <div className="mx-5 h-px bg-[#f2f2f7]" />}
                   <div className="flex items-center justify-between px-5 py-4">
                     <p className="text-[16px] font-medium text-[#1c1c1e]">納入圖表</p>
                     <Toggle
@@ -609,338 +1004,28 @@ export function AccountFormPage({
                       label="納入圖表"
                     />
                   </div>
-                </>
-              ) : isInvestment ? (
-                <>
-                  {hasStockPicker && (
+
+                  {!editBasicInfoOnly && (
                     <>
-                      <button
-                        onClick={() => !stockLocked && setShowStockPicker(true)}
-                        disabled={stockLocked}
-                        className="flex w-full cursor-pointer items-center justify-between px-5 py-4 active:bg-[#f2f2f7] disabled:cursor-default disabled:opacity-60"
-                      >
-                        <p className="text-[16px] font-medium text-[#1c1c1e]">選擇標的</p>
-                        <div className="flex items-center gap-2">
-                          {selectedStock ? (
-                            <div className="text-right">
-                              <p className="text-[15px] font-bold text-[#1c1c1e]">
-                                {selectedStock.code}
-                              </p>
-                              <p className="max-w-[140px] truncate text-[12px] text-[#8e8e93]">
-                                {selectedStock.name}
-                              </p>
-                            </div>
-                          ) : (
-                            <p className="text-[15px] text-[#c7c7cc]">未選擇</p>
-                          )}
-                          {!stockLocked && <ChevronRight size={16} className="text-[#c7c7cc]" />}
-                        </div>
-                      </button>
                       <div className="mx-5 h-px bg-[#f2f2f7]" />
-                      <SegmentRow
-                        options={[
-                          { value: "units", label: isCrypto ? "依數量" : "依股數" },
-                          { value: "amount", label: "依金額" },
-                        ]}
-                        value={inputMode}
-                        onChange={(m) => {
-                          setInputMode(m);
-                          setError(null);
-                        }}
-                      />
+                      <div className="px-5 py-4">
+                        <p className="mb-2 text-[16px] font-medium text-[#1c1c1e]">備註</p>
+                        <textarea
+                          value={note}
+                          onChange={(e) => setNote(e.target.value)}
+                          placeholder="選填（最多 10 字）"
+                          maxLength={10}
+                          rows={1}
+                          aria-label="備註"
+                          className="w-full resize-none bg-transparent text-[16px] text-[#1c1c1e] outline-none placeholder:text-[#c7c7cc]"
+                        />
+                      </div>
                     </>
                   )}
-
-                  {hasStockPicker ? (
-                    <div className="flex divide-x divide-[#f2f2f7]">
-                      {/* Left: price */}
-                      <div className="w-1/2 min-w-0 px-5 py-4">
-                        <div className="mb-1.5 flex items-center justify-between">
-                          <p className="text-[12px] text-[#8e8e93]">{isCrypto ? "幣價" : "股價"}</p>
-                          {selectedStock && !isPriceManual && (
-                            <button
-                              onClick={refreshPrice}
-                              disabled={priceLoading}
-                              className="cursor-pointer text-[12px] font-semibold text-[#374254]"
-                            >
-                              {priceLoading ? "更新中…" : "更新"}
-                            </button>
-                          )}
-                        </div>
-                        {isPriceManual ? (
-                          <div className="flex items-center gap-2">
-                            <input
-                              type="text"
-                              inputMode="decimal"
-                              value={manualPriceStr}
-                              onChange={(e) => setManualPriceStr(amountInput(e.target.value, 20))}
-                              placeholder="0.00"
-                              aria-label="手動股價"
-                              className="min-w-0 flex-1 bg-transparent text-[20px] font-semibold text-[#1c1c1e] outline-none placeholder:text-[#c7c7cc]"
-                            />
-                            <button
-                              onClick={() => setIsPriceManual(false)}
-                              className="shrink-0 cursor-pointer text-[12px] text-[#374254]"
-                            >
-                              自動
-                            </button>
-                          </div>
-                        ) : priceLoading ? (
-                          <p className="mt-1 text-[14px] text-[#8e8e93]">查詢中…</p>
-                        ) : (
-                          <button
-                            onClick={() => {
-                              setIsPriceManual(true);
-                              setManualPriceStr(originalPrice > 0 ? String(originalPrice) : "");
-                            }}
-                            className="w-full cursor-pointer text-left"
-                          >
-                            <p className="text-[20px] font-semibold text-[#1c1c1e]">
-                              {originalPrice > 0
-                                ? originalPrice.toLocaleString("zh-TW", {
-                                    maximumFractionDigits: 6,
-                                  })
-                                : "--"}
-                            </p>
-                            {currency !== "TWD" && originalPrice > 0 && (
-                              <p className="mt-0.5 text-[11px] text-[#8e8e93]">
-                                {currency} × {exchangeRate.toFixed(2)}
-                              </p>
-                            )}
-                            <p className="mt-0.5 text-[11px] text-[#374254]">手動輸入</p>
-                          </button>
-                        )}
-                      </div>
-                      {/* Right: units or amount */}
-                      <div className="w-1/2 min-w-0 px-5 py-4">
-                        {inputMode === "amount" ? (
-                          <>
-                            <div className="mb-1.5 flex items-center justify-between">
-                              <p className="text-[12px] text-[#8e8e93]">投入金額 (TWD)</p>
-                              {hasFxCalculator && (
-                                <button
-                                  onClick={() => setShowFxCalculator(true)}
-                                  aria-label="換匯計算機"
-                                  className="cursor-pointer text-[#8e8e93] active:opacity-60"
-                                >
-                                  <Calculator size={16} />
-                                </button>
-                              )}
-                            </div>
-                            <input
-                              type="text"
-                              inputMode="decimal"
-                              value={amountStr}
-                              onChange={(e) => {
-                                setAmountStr(amountInput(e.target.value));
-                                setError(null);
-                              }}
-                              placeholder="0"
-                              aria-label="投入金額"
-                              className="w-full bg-transparent text-[20px] font-semibold text-[#1c1c1e] outline-none placeholder:text-[#c7c7cc]"
-                            />
-                          </>
-                        ) : (
-                          <>
-                            <p className="mb-1.5 text-[12px] text-[#8e8e93]">{unitsLabel}</p>
-                            <input
-                              type="text"
-                              inputMode="decimal"
-                              value={units}
-                              onChange={(e) => {
-                                setUnits(amountInput(e.target.value, 20));
-                                setError(null);
-                              }}
-                              placeholder="0"
-                              aria-label={unitsLabel}
-                              className="w-full bg-transparent text-[20px] font-semibold text-[#1c1c1e] outline-none placeholder:text-[#c7c7cc]"
-                            />
-                          </>
-                        )}
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="flex items-center justify-between px-5 py-4">
-                      <p className="text-[16px] font-medium text-[#1c1c1e]">{unitsLabel}</p>
-                      <div className="flex items-center gap-2">
-                        <input
-                          type="text"
-                          inputMode="decimal"
-                          value={units}
-                          onChange={(e) => {
-                            setUnits(amountInput(e.target.value));
-                            setError(null);
-                          }}
-                          placeholder="0"
-                          aria-label={unitsLabel}
-                          className="w-28 bg-transparent text-right text-[20px] font-semibold text-[#1c1c1e] outline-none placeholder:text-[#c7c7cc]"
-                        />
-                        <span className="rounded-full bg-[#66788E] px-2.5 py-1 text-[11px] font-bold text-white">
-                          TWD
-                        </span>
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Computed chip — the counterpart of what's typed */}
-                  <div className="flex w-full items-center px-5 pb-4">
-                    <div className="rounded-lg bg-[#f2f2f7] px-3 py-1.5">
-                      {hasStockPicker && inputMode === "amount" ? (
-                        <span className="text-[13px] text-[#8e8e93]">
-                          ≈{" "}
-                          <span className="font-semibold text-[#1c1c1e]">
-                            {derivedUnits > 0
-                              ? derivedUnits.toLocaleString("zh-TW", { maximumFractionDigits: 4 })
-                              : "--"}
-                          </span>{" "}
-                          {unitsLabel}
-                        </span>
-                      ) : (
-                        <span className="text-[13px] text-[#8e8e93]">
-                          = TWD{" "}
-                          <span className="font-semibold text-[#1c1c1e]">
-                            {Math.round(computedValue).toLocaleString("zh-TW")}
-                          </span>
-                        </span>
-                      )}
-                    </div>
-                  </div>
                 </>
-              ) : (
-                <>
-                  {addRecord && !isLiability && (
-                    <SegmentRow
-                      options={[
-                        { value: "income", label: "收入" },
-                        { value: "expense", label: "支出" },
-                      ]}
-                      value={recordType}
-                      onChange={(t) => {
-                        setRecordType(t);
-                        setError(null);
-                      }}
-                    />
-                  )}
-                  <div className="flex items-center justify-between px-5 py-4">
-                    <p className="text-[16px] font-medium text-[#1c1c1e]">
-                      {addRecord ? "新增金額" : getBalanceLabel(topCategory)}
-                    </p>
-                    <div className="flex items-center gap-2">
-                      {negative && (
-                        <span className="text-[20px] font-semibold text-[#ff3b30]">−</span>
-                      )}
-                      <input
-                        type="text"
-                        inputMode="decimal"
-                        value={balance}
-                        onChange={(e) => {
-                          setBalance(amountInput(e.target.value));
-                          setError(null);
-                        }}
-                        placeholder="0"
-                        aria-label={addRecord ? "新增金額" : getBalanceLabel(topCategory)}
-                        className={`w-28 bg-transparent text-right text-[20px] font-semibold outline-none placeholder:text-[#c7c7cc] ${
-                          negative ? "text-[#ff3b30]" : "text-[#1c1c1e]"
-                        }`}
-                      />
-                      <span
-                        className={`rounded-full px-2.5 py-1 text-[11px] font-bold text-white ${
-                          negative ? "bg-[#ff3b30]" : "bg-[#66788E]"
-                        }`}
-                      >
-                        TWD
-                      </span>
-                    </div>
-                  </div>
-                </>
-              ))}
-
-            {!isLoan && !editBasicInfoOnly && <div className="mx-5 h-px bg-[#f2f2f7]" />}
-
-            {/* Bank icon (金融卡) — fixed at creation, so hidden when appending */}
-            {isBankCard && !isLoan && !addRecord && (
-              <>
-                <button
-                  onClick={() => setShowBankPicker(true)}
-                  className="flex w-full cursor-pointer items-center justify-between px-5 py-4 active:bg-[#f2f2f7]"
-                >
-                  <p className="text-[16px] font-medium text-[#1c1c1e]">銀行圖示</p>
-                  <div className="flex items-center gap-2">
-                    {selectedBank ? (
-                      <span className="flex items-center gap-1.5">
-                        <BankLogo code={selectedBank.code} name={selectedBank.name} size={28} />
-                        <span className="text-[15px] text-[#374254]">{selectedBank.name}</span>
-                      </span>
-                    ) : (
-                      <span className="text-[15px] text-[#c7c7cc]">未選擇</span>
-                    )}
-                    <ChevronRight size={16} className="text-[#c7c7cc]" />
-                  </div>
-                </button>
-                <div className="mx-5 h-px bg-[#f2f2f7]" />
-              </>
-            )}
-
-            {!isLoan && (
-              <>
-                {!addRecord && (
-                  <label className="flex items-center justify-between px-5 py-4">
-                    <span className="shrink-0 text-[16px] font-medium text-[#1c1c1e]">
-                      帳戶名稱
-                    </span>
-                    <input
-                      type="text"
-                      value={name}
-                      onChange={(e) => setName(e.target.value)}
-                      placeholder={`自訂名稱，預設為${subCategoryName}`}
-                      className="ml-4 min-w-0 flex-1 bg-transparent text-right text-[15px] text-[#1c1c1e] outline-none placeholder:text-[#c7c7cc]"
-                    />
-                  </label>
-                )}
-
-                {/* Date — new entries and appended records (back-dating) */}
-                {(!isEdit || addRecord) && (
-                  <>
-                    <div className="mx-5 h-px bg-[#f2f2f7]" />
-                    <div className="flex items-center justify-between px-5 py-4">
-                      <p className="shrink-0 text-[16px] font-medium text-[#1c1c1e]">日期</p>
-                      <DateField value={date} onChange={setDate} ariaLabel="日期" />
-                    </div>
-                  </>
-                )}
-
-                {!addRecord && <div className="mx-5 h-px bg-[#f2f2f7]" />}
-                <div className="flex items-center justify-between px-5 py-4">
-                  <p className="text-[16px] font-medium text-[#1c1c1e]">納入圖表</p>
-                  <Toggle
-                    checked={includeInChart}
-                    onChange={(v) => void handleIncludeInChartChange(v)}
-                    label="納入圖表"
-                  />
-                </div>
-
-                {!editBasicInfoOnly && (
-                  <>
-                    <div className="mx-5 h-px bg-[#f2f2f7]" />
-                    <div className="px-5 py-4">
-                      <p className="mb-2 text-[16px] font-medium text-[#1c1c1e]">備註</p>
-                      <textarea
-                        value={note}
-                        onChange={(e) => setNote(e.target.value)}
-                        placeholder="選填（最多 10 字）"
-                        maxLength={10}
-                        rows={1}
-                        aria-label="備註"
-                        className="w-full resize-none bg-transparent text-[15px] text-[#1c1c1e] outline-none placeholder:text-[#c7c7cc]"
-                      />
-                    </div>
-                  </>
-                )}
-              </>
-            )}
-          </div>
-
-          {error != null && <p className="mt-3 text-center text-[13px] text-[#ff3b30]">{error}</p>}
+              )}
+            </div>
+          </form>
         </div>
       </div>
 

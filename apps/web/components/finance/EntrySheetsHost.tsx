@@ -40,6 +40,7 @@ export const EntrySheetsHost = forwardRef<EntrySheetsHandle, { onNewEntrySaved?:
     const [detailOpen, setDetailOpen] = useState(false);
     const [form, setForm] = useState<FormState | null>(null);
     const [formOpen, setFormOpen] = useState(false);
+    const [detailRefreshKey, setDetailRefreshKey] = useState(0);
     const [insuranceId, setInsuranceId] = useState<string | null>(null);
     const [insuranceOpen, setInsuranceOpen] = useState(false);
 
@@ -66,6 +67,7 @@ export const EntrySheetsHost = forwardRef<EntrySheetsHandle, { onNewEntrySaved?:
       <>
         <EntryDetailPage
           open={detailOpen}
+          refreshKey={detailRefreshKey}
           entryId={detailId}
           onClose={() => setDetailOpen(false)}
           onAddRecord={(entry) => {
@@ -88,6 +90,7 @@ export const EntrySheetsHost = forwardRef<EntrySheetsHandle, { onNewEntrySaved?:
           onSaved={() => {
             setFormOpen(false);
             if (form?.kind === "new") onNewEntrySaved?.();
+            else setDetailRefreshKey((k) => k + 1);
           }}
           topCategory={
             form?.kind === "new" ? form.config.topCategory : (formEntry?.topCategory ?? "")

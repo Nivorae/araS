@@ -3,6 +3,7 @@ import { auth } from "@clerk/nextjs/server";
 import { CreateRecurrenceSchema } from "@repo/shared";
 import { recurrencesService, RecurrenceLimitError } from "@/services/recurrences.service";
 import { ok, err, handleError } from "@/lib/api-response";
+import { readJson } from "@/lib/read-json";
 import { logSecurityEvent } from "@/lib/security-log";
 
 export async function GET(req: NextRequest) {
@@ -27,7 +28,7 @@ export async function POST(req: NextRequest) {
       logSecurityEvent({ type: "auth_fail", resource: "/api/recurrences" });
       return err("UNAUTHORIZED", "Authentication required", 401);
     }
-    const data = CreateRecurrenceSchema.parse(await req.json());
+    const data = CreateRecurrenceSchema.parse(await readJson(req));
     const item = await recurrencesService.create(data, userId);
     if (!item) {
       logSecurityEvent({ type: "ownership_violation", userId, resource: "/api/recurrences" });

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { Spinner } from "./Spinner";
 
 // Web port of apps/mobile/components/SegmentedToggle.tsx: fixed-width
 // segments, a white pill that springs to the active one, a press squeeze and a
@@ -18,11 +19,14 @@ export function SegmentedToggle<T extends string>({
   options,
   value,
   onPress,
+  busyValue = null,
 }: {
   options: SegmentOption<T>[];
   value: T;
   /** The parent decides whether the tap switches (gated segments may not). */
   onPress: (v: T) => void;
+  /** A segment whose tap is waiting on something (e.g. the Premium check): shows a spinner. */
+  busyValue?: T | null;
 }) {
   const index = Math.max(
     0,
@@ -53,21 +57,24 @@ export function SegmentedToggle<T extends string>({
       />
       {options.map((o) => {
         const active = o.value === value;
+        const busy = o.value === busyValue;
         return (
           <button
             key={o.value}
             type="button"
             role="tab"
             aria-selected={active}
+            aria-busy={busy || undefined}
             onClick={() => onPress(o.value)}
             className="relative z-10 cursor-pointer py-1.5 text-[13px] font-semibold transition-[color,transform] duration-200 active:scale-[0.86] active:duration-75"
             style={{ width: SEG_W, color: active ? "#1c1c1e" : "#8e8e93" }}
           >
             <span
-              className="inline-block"
+              className="inline-flex items-center gap-1"
               style={hopping === o.value ? { animation: `segment-hop 520ms ${SPRING}` } : undefined}
             >
               {o.label}
+              {busy && <Spinner size={10} />}
             </span>
           </button>
         );

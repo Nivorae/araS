@@ -35,6 +35,14 @@ describe("POST /api/dev/subscription", () => {
     expect(auth).not.toHaveBeenCalled();
   });
 
+  it("404s on any Vercel deployment even if NODE_ENV was overridden", async () => {
+    vi.stubEnv("VERCEL", "1");
+    const res = await POST(req({ action: "activate" }));
+    vi.unstubAllEnvs();
+    expect(res.status).toBe(404);
+    expect(auth).not.toHaveBeenCalled();
+  });
+
   it("401 when unauthenticated", async () => {
     vi.mocked(auth).mockResolvedValue({ userId: null } as never);
     const res = await POST(req({ action: "activate" }));

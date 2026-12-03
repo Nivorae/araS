@@ -11,7 +11,7 @@ import {
   Home,
   Settings,
 } from "lucide-react";
-import { useNavContext } from "../../app/(finance)/nav-context";
+import { useNavContext } from "@/app/(app)/(finance)/nav-context";
 import { useAuth } from "@clerk/nextjs";
 
 const tabs = [

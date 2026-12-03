@@ -59,7 +59,7 @@ export function InsurerPickerPage({
             onChange={(e) => setQuery(e.target.value)}
             placeholder="搜尋保險公司"
             aria-label="搜尋保險公司"
-            className="min-w-0 flex-1 bg-transparent text-[15px] text-[#1c1c1e] outline-none placeholder:text-[#c7c7cc]"
+            className="min-w-0 flex-1 bg-transparent text-[16px] text-[#1c1c1e] outline-none placeholder:text-[#c7c7cc]"
           />
         </div>
 

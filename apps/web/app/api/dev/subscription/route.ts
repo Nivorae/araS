@@ -6,11 +6,13 @@ import { ok, err, handleError } from "@/lib/api-response";
 // without a real Apple purchase, so premium-gated behavior (paywall, the
 // 20-entry free cap, insurance restrictions) can be exercised end-to-end from
 // Expo Go, where apps/mobile/lib/purchases.ts no-ops (no real IAP possible).
-// The NODE_ENV check below is the only thing that matters for safety — it
+// The environment check below is the only thing that matters for safety — it
 // must run before anything else, so this route 404s (doesn't exist) once
-// deployed to Vercel production, regardless of what any client sends.
+// deployed, regardless of what any client sends. VERCEL is checked as well as
+// NODE_ENV: a NODE_ENV=development copied into Vercel's env vars (it is in
+// .env.example) would otherwise let any signed-in user grant themselves premium.
 export async function POST(req: Request) {
-  if (process.env.NODE_ENV === "production") {
+  if (process.env.NODE_ENV === "production" || process.env.VERCEL) {
     return err("NOT_FOUND", "Not found", 404);
   }
 

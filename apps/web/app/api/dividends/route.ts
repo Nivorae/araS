@@ -4,6 +4,7 @@ import { CreateDividendSchema } from "@repo/shared";
 import { dividendsService } from "@/services/dividends.service";
 import { mapDividendError } from "@/lib/dividend-error";
 import { ok, err } from "@/lib/api-response";
+import { readJson } from "@/lib/read-json";
 import { logSecurityEvent } from "@/lib/security-log";
 
 export async function GET(req: NextRequest) {
@@ -31,7 +32,7 @@ export async function POST(req: NextRequest) {
       logSecurityEvent({ type: "auth_fail", resource: "/api/dividends" });
       return err("UNAUTHORIZED", "Authentication required", 401);
     }
-    const data = CreateDividendSchema.parse(await req.json());
+    const data = CreateDividendSchema.parse(await readJson(req));
     return ok(await dividendsService.create(data, userId), 201);
   } catch (e) {
     return mapDividendError(e, { userId, resource: "/api/dividends" });

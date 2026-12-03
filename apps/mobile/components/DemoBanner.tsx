@@ -1,5 +1,6 @@
 import { Alert, Pressable, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { StatusBar } from "expo-status-bar";
 import { exitDemo } from "@/lib/demo/session";
 import { useDemoStore } from "@/store/demoStore";
 
@@ -19,6 +20,8 @@ export function DemoBanner() {
 
   return (
     <View style={[s.root, { paddingTop: insets.top + 6 }]}>
+      {/* 橫幅畫在狀態列底下、是深色底：示範期間狀態列改白字。 */}
+      <StatusBar style="light" />
       <Text style={s.label} numberOfLines={1}>
         示範資料 · 修改不會儲存
       </Text>

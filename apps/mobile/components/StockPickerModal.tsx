@@ -198,7 +198,12 @@ export function StockPickerModal({
   const showRecents = recents.length > 0 && !q;
 
   const renderItem = ({ item }: { item: StockItem }) => (
-    <TouchableOpacity onPress={() => handleSelect(item)} style={s.item} activeOpacity={0.7}>
+    <TouchableOpacity
+      onPress={() => handleSelect(item)}
+      style={s.item}
+      activeOpacity={0.7}
+      accessibilityRole="button"
+    >
       <Text style={s.code}>{item.code}</Text>
       <Text style={s.stockName} numberOfLines={1}>
         {displayName(item)}
@@ -216,13 +221,21 @@ export function StockPickerModal({
   }
 
   return (
-    <Modal visible={visible} animationType="slide" presentationStyle="pageSheet">
+    <Modal
+      visible={visible}
+      animationType="slide"
+      presentationStyle="pageSheet"
+      // pageSheet 往下滑會變成 onRequestClose，沒接的話面板只會彈回去。
+      onRequestClose={onClose}
+    >
       <SafeAreaView style={s.root}>
         <View style={s.header}>
           <TouchableOpacity
             onPress={onClose}
             style={s.closeBtn}
             hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+            accessibilityRole="button"
+            accessibilityLabel="關閉"
           >
             <ChevronLeft size={24} color="#1c1c1e" />
           </TouchableOpacity>
@@ -266,6 +279,7 @@ export function StockPickerModal({
                           onPress={() => handleSelect(r)}
                           style={[s.item, s.holdingItem]}
                           activeOpacity={0.7}
+                          accessibilityRole="button"
                         >
                           <Text style={[s.code, { color: "#374254" }]}>{r.code}</Text>
                           <Text style={s.stockName} numberOfLines={1}>
@@ -284,6 +298,7 @@ export function StockPickerModal({
                           onPress={() => handleSelect(h)}
                           style={[s.item, s.holdingItem]}
                           activeOpacity={0.7}
+                          accessibilityRole="button"
                         >
                           <Text style={[s.code, { color: "#374254" }]}>{h.code}</Text>
                           <Text style={s.stockName} numberOfLines={1}>

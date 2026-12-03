@@ -1,13 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import {
-  AccessibilityInfo,
-  Image,
-  LayoutChangeEvent,
-  StyleSheet,
-  Text,
-  TouchableOpacity,
-  View,
-} from "react-native";
+import { Image, LayoutChangeEvent, StyleSheet, Text, TouchableOpacity, View } from "react-native";
 import Animated, {
   Easing,
   cancelAnimation,
@@ -18,6 +10,7 @@ import Animated, {
   type SharedValue,
 } from "react-native-reanimated";
 import { useIsFocused } from "expo-router/react-navigation";
+import { useReduceMotion } from "@/hooks/useReduceMotion";
 import { CATEGORIES } from "@/lib/categoryConfig";
 import iconPng from "../assets/icon.png";
 
@@ -116,21 +109,9 @@ interface Props {
 
 export function EmptyAssetsVortex({ onAdd, maxWidth }: Props) {
   const [size, setSize] = useState({ w: 0, h: 0 });
-  const [reduceMotion, setReduceMotion] = useState(false);
+  const reduceMotion = useReduceMotion();
   const isFocused = useIsFocused();
   const progress = useSharedValue(0);
-
-  useEffect(() => {
-    let alive = true;
-    AccessibilityInfo.isReduceMotionEnabled().then((v) => {
-      if (alive) setReduceMotion(v);
-    });
-    const sub = AccessibilityInfo.addEventListener("reduceMotionChanged", setReduceMotion);
-    return () => {
-      alive = false;
-      sub.remove();
-    };
-  }, []);
 
   // Parked while the tab is in the background: an infinite UI-thread animation
   // is cheap, but not free, and nothing is on screen to justify it. Reduce

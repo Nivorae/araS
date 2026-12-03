@@ -4,7 +4,6 @@ import Animated, {
   Easing,
   interpolateColor,
   useAnimatedStyle,
-  useReducedMotion,
   useSharedValue,
   withSequence,
   withSpring,
@@ -12,6 +11,7 @@ import Animated, {
   type SharedValue,
 } from "react-native-reanimated";
 import { scheduleOnRN } from "react-native-worklets";
+import { useReduceMotion } from "@/hooks/useReduceMotion";
 import { pressFeedback } from "@/lib/haptics";
 
 export type Mode = "retirement" | "finance";
@@ -41,7 +41,9 @@ type Transition = { opacity: SharedValue<number>; offset: SharedValue<number> };
  * the screen renders and only flips once the old content is invisible.
  */
 export function useModeTransition(initial: Mode) {
-  const reduceMotion = useReducedMotion();
+  // The shared hook, not Reanimated's useReducedMotion: that one is read once
+  // at launch and misses a change made while the app is running.
+  const reduceMotion = useReduceMotion();
   const [mode, setMode] = useState(initial);
   const [selected, setSelected] = useState(initial);
   const opacity = useSharedValue(1);

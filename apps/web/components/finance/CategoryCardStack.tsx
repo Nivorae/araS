@@ -205,13 +205,32 @@ export const CategoryCardStack = forwardRef<CategoryCardStackHandle, Props>(
                 border: isInsurance ? "1px solid rgba(28,28,30,0.12)" : undefined,
               }}
             >
-              {/* Always-visible header (保險: one row — it shows a count, not a total) */}
+              {/* Always-visible header (保險: one row — it shows a count, not a total).
+                  The card itself only takes pointer clicks; the header is its
+                  keyboard / screen-reader control. */}
               <div
-                className={
+                role="button"
+                tabIndex={0}
+                aria-expanded={isSelected}
+                aria-label={`${cat.name}，${
+                  isInsurance
+                    ? `共 ${cat.entries.length} 張保單`
+                    : hideBalance
+                      ? "金額已隱藏"
+                      : formatCurrency(cat.total)
+                }`}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " " || (e.key === "Escape" && isSelected)) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    handleCardClick(cat.name);
+                  }
+                }}
+                className={`rounded-[20px] outline-none focus-visible:ring-2 focus-visible:ring-[#1c1c1e]/40 ${
                   isInsurance
                     ? "flex items-center justify-center gap-1.5"
                     : "flex flex-col items-center pt-[14px]"
-                }
+                }`}
                 style={isInsurance ? { height: FRONT_CARD_HEADER_HEIGHT } : undefined}
               >
                 <p className="text-[18px] font-extrabold" style={{ color: cat.textColor }}>

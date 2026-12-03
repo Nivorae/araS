@@ -1,7 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { ActivityIndicator, Animated, Pressable, StyleSheet, Text, View } from "react-native";
 import * as Updates from "expo-updates";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { CONTENT_MAX_WIDTH, useResponsive } from "@/hooks/useResponsive";
+import { useReduceMotion } from "@/hooks/useReduceMotion";
+import { useAppLockStore } from "@/store/appLockStore";
 
 /**
  * 更新已下載完成時，從底部滑出的提示條。
@@ -19,6 +22,11 @@ import { CONTENT_MAX_WIDTH, useResponsive } from "@/hooks/useResponsive";
 export default function UpdateBanner() {
   const { isUpdatePending } = Updates.useUpdates();
   const { isTablet } = useResponsive();
+  const insets = useSafeAreaInsets();
+  const reduceMotion = useReduceMotion();
+  // The banner is drawn at the root, above everything — including the lock
+  // screen and the privacy cover. Stay out of sight until the app is unlocked.
+  const locked = useAppLockStore((st) => st.status !== "unlocked" || st.covered);
   // 使用者按「稍後」後，本次 App 生命週期內不再出現；下次冷啟動時新 bundle 會
   // 自然生效，不需要額外記住這個決定。
   const [dismissed, setDismissed] = useState(false);
@@ -28,14 +36,19 @@ export default function UpdateBanner() {
   const visible = isUpdatePending && !dismissed;
 
   useEffect(() => {
+    const toValue = visible ? 0 : 160;
+    if (reduceMotion) {
+      translateY.setValue(toValue);
+      return;
+    }
     Animated.spring(translateY, {
-      toValue: visible ? 0 : 160,
+      toValue,
       stiffness: 180,
       damping: 22,
       mass: 1,
       useNativeDriver: true,
     }).start();
-  }, [visible, translateY]);
+  }, [visible, translateY, reduceMotion]);
 
   const handleReload = async () => {
     setRestarting(true);
@@ -49,19 +62,29 @@ export default function UpdateBanner() {
     }
   };
 
-  if (!isUpdatePending) return null;
+  if (!isUpdatePending || locked) return null;
 
   return (
     <View style={s.wrap} pointerEvents="box-none">
       <Animated.View
-        style={[s.banner, isTablet && s.bannerTablet, { transform: [{ translateY }] }]}
+        style={[
+          s.banner,
+          isTablet && s.bannerTablet,
+          // Clear of the home indicator (34pt); a fixed 32 sat inside its swipe area.
+          { marginBottom: insets.bottom + 12, transform: [{ translateY }] },
+        ]}
         pointerEvents={visible ? "auto" : "none"}
+        accessibilityElementsHidden={!visible}
+        importantForAccessibility={visible ? "auto" : "no-hide-descendants"}
       >
-        <Text style={s.title}>✨ 有新版本已準備好</Text>
+        <Text style={s.title} accessibilityLabel="有新版本已準備好">
+          ✨ 有新版本已準備好
+        </Text>
         <View style={s.actions}>
           <Pressable
             onPress={() => setDismissed(true)}
             disabled={restarting}
+            accessibilityRole="button"
             style={({ pressed }) => [s.btn, s.btnGhost, pressed && s.btnPressed]}
           >
             <Text style={s.btnGhostText}>稍後</Text>
@@ -69,6 +92,9 @@ export default function UpdateBanner() {
           <Pressable
             onPress={handleReload}
             disabled={restarting}
+            accessibilityRole="button"
+            accessibilityLabel="立即重啟"
+            accessibilityState={{ busy: restarting }}
             style={({ pressed }) => [s.btn, s.btnPrimary, pressed && s.btnPressed]}
           >
             {restarting ? (
@@ -92,7 +118,6 @@ const s = StyleSheet.create({
     justifyContent: "space-between",
     gap: 12,
     marginHorizontal: 16,
-    marginBottom: 32,
     paddingVertical: 12,
     paddingHorizontal: 16,
     borderRadius: 18,

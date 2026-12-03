@@ -4,6 +4,10 @@ import { useRouter } from "expo-router";
 import type { DividendSummary } from "@repo/shared";
 import { useFinanceActions } from "@/hooks/useFinanceActions";
 import { useFocusRefresh } from "@/hooks/useFocusRefresh";
+import { formatNumber } from "@/lib/format";
+
+/** Dividend totals keep their cents, like the per-holding dividend list. */
+const formatAmount = (n: number) => formatNumber(n, 2);
 
 // Embedded as the 股息 tab on 投資損益 (apps/mobile/app/(app)/(tabs)/transactions.tsx),
 // alongside 走勢/配置 — not a standalone routed screen, so it has no back button or
@@ -65,6 +69,7 @@ export function DividendOverview() {
           style={s.retryBtn}
           onPress={() => void refresh({ force: true })}
           disabled={loading}
+          accessibilityRole="button"
         >
           <Text style={s.retryText}>{loading ? "重試中…" : "重試"}</Text>
         </Pressable>
@@ -79,14 +84,28 @@ export function DividendOverview() {
           banner surfaces the failure without blanking it. */}
       {error && <Text style={s.error}>更新失敗，目前顯示上次讀取的資料（{error}）</Text>}
 
+      {/* Half-width boxes: a large total shrinks to fit instead of wrapping
+          between digits. Each box reads as one "label, amount" element. */}
       <View style={s.totals}>
-        <View style={s.totalBox}>
+        <View
+          style={s.totalBox}
+          accessible
+          accessibilityLabel={`本年度股利，新台幣 ${formatAmount(summary?.totalThisYear ?? 0)} 元`}
+        >
           <Text style={s.totalLabel}>本年度股利</Text>
-          <Text style={s.totalValue}>NT$ {(summary?.totalThisYear ?? 0).toLocaleString()}</Text>
+          <Text style={s.totalValue} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.5}>
+            NT$ {formatAmount(summary?.totalThisYear ?? 0)}
+          </Text>
         </View>
-        <View style={s.totalBox}>
+        <View
+          style={s.totalBox}
+          accessible
+          accessibilityLabel={`全期累計，新台幣 ${formatAmount(summary?.totalAllTime ?? 0)} 元`}
+        >
           <Text style={s.totalLabel}>全期累計</Text>
-          <Text style={s.totalValue}>NT$ {(summary?.totalAllTime ?? 0).toLocaleString()}</Text>
+          <Text style={s.totalValue} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.5}>
+            NT$ {formatAmount(summary?.totalAllTime ?? 0)}
+          </Text>
         </View>
       </View>
 
@@ -95,27 +114,46 @@ export function DividendOverview() {
         {!summary || summary.byEntry.length === 0 ? (
           <Text style={s.empty}>還沒有股利紀錄</Text>
         ) : (
-          summary.byEntry.map((row, i) => (
-            <View key={row.entryId}>
-              {i > 0 && <View style={s.separator} />}
-              <Pressable style={s.row} onPress={() => router.push(`/entry/${row.entryId}`)}>
-                <View>
-                  <Text style={s.rowName}>{row.name}</Text>
-                  <Text style={s.rowMeta}>
-                    {row.stockCode ?? "—"} · {row.subCategory}
-                  </Text>
-                </View>
-                <View style={s.rowRight}>
-                  <Text style={s.rowAmount}>NT$ {row.totalAllTime.toLocaleString()}</Text>
-                  <Text style={s.rowMeta}>
-                    {row.yieldOnCost != null
-                      ? `殖利率 ${(row.yieldOnCost * 100).toFixed(2)}%`
-                      : "殖利率 —"}
-                  </Text>
-                </View>
-              </Pressable>
-            </View>
-          ))
+          summary.byEntry.map((row, i) => {
+            const yieldText =
+              row.yieldOnCost != null
+                ? `殖利率 ${(row.yieldOnCost * 100).toFixed(2)}%`
+                : "殖利率 —";
+            return (
+              <View key={row.entryId}>
+                {i > 0 && <View style={s.separator} />}
+                <Pressable
+                  style={s.row}
+                  onPress={() => router.push(`/entry/${row.entryId}`)}
+                  accessibilityRole="button"
+                  accessibilityLabel={[
+                    row.name,
+                    row.stockCode,
+                    row.subCategory,
+                    `累計股利 新台幣 ${formatAmount(row.totalAllTime)} 元`,
+                    row.yieldOnCost != null ? yieldText : null,
+                  ]
+                    .filter(Boolean)
+                    .join("，")}
+                >
+                  {/* A long fund name truncates; it used to push the amount off
+                      the right edge. */}
+                  <View style={s.rowLeft}>
+                    <Text style={s.rowName} numberOfLines={1}>
+                      {row.name}
+                    </Text>
+                    <Text style={s.rowMeta} numberOfLines={1}>
+                      {row.stockCode ?? "—"} · {row.subCategory}
+                    </Text>
+                  </View>
+                  <View style={s.rowRight}>
+                    <Text style={s.rowAmount}>NT$ {formatAmount(row.totalAllTime)}</Text>
+                    <Text style={s.rowMeta}>{yieldText}</Text>
+                  </View>
+                </Pressable>
+              </View>
+            );
+          })
         )}
       </View>
     </ScrollView>
@@ -155,9 +193,10 @@ const s = StyleSheet.create({
     justifyContent: "space-between",
     paddingVertical: 14,
   },
+  rowLeft: { flex: 1, marginRight: 12 },
   rowName: { fontSize: 15, color: "#1c1c1e" },
   rowMeta: { fontSize: 12, color: "#8e8e93", marginTop: 2 },
-  rowRight: { alignItems: "flex-end" },
+  rowRight: { alignItems: "flex-end", flexShrink: 0 },
   rowAmount: { fontSize: 15, fontWeight: "600", color: "#1c1c1e" },
   empty: { fontSize: 13, color: "#8e8e93", paddingVertical: 20, textAlign: "center" },
   error: { color: "#d93025", fontSize: 13, marginBottom: 12 },

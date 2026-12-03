@@ -4,6 +4,7 @@ import { prisma } from "@/lib/prisma";
 import { d, dn } from "@/lib/serialize";
 import { STOCK_CATS } from "@/lib/stockSymbol";
 import { entitlementsService } from "@/services/entitlements.service";
+import { lockEntries, postHistory, removeHistory } from "@/services/history-ledger";
 
 // 與 insurance.service.ts 同名同義：route 會把它映成 403 PREMIUM_REQUIRED。
 export class PremiumRequiredError extends Error {
@@ -63,25 +64,6 @@ function serializeDividend(row: {
   };
 }
 
-/**
- * 寫一筆 EntryHistory 並把 Entry.value 移到新的 running balance，回傳 history id。
- * balance 的語意跟 entries.service.ts 一致：這一筆之後的餘額。
- */
-async function postHistory(
-  tx: Tx,
-  entry: { id: string; value: Prisma.Decimal | number },
-  delta: number,
-  units: number | null,
-  note: string | null
-): Promise<string> {
-  const balance = Number(entry.value) + delta;
-  const row = await tx.entryHistory.create({
-    data: { entryId: entry.id, delta, balance, units, note },
-  });
-  await tx.entry.update({ where: { id: entry.id }, data: { value: balance } });
-  return row.id;
-}
-
 /** 擁有權 + 分類檢查合一。找不到或分類不符就丟，呼叫端不必各自判斷。 */
 async function requireStockEntry(tx: Tx, entryId: string, userId: string) {
   const entry = await tx.entry.findFirst({ where: { id: entryId, userId } });
@@ -89,6 +71,17 @@ async function requireStockEntry(tx: Tx, entryId: string, userId: string) {
   if (!STOCK_CATS.includes(entry.subCategory) || !entry.stockCode) {
     throw new ConflictError("此項目不是股票，無法記錄股利");
   }
+  return entry;
+}
+
+/**
+ * 只確認擁有權。修改既有股利用它：股利建立時已經檢查過是股票，之後使用者改了
+ * 項目分類或清掉代號，股利仍然屬於這個項目 —— 不該因此再也改不了金額或備註
+ * （以前會回 409「此項目不是股票」）。
+ */
+async function requireOwnedEntry(tx: Tx, entryId: string, userId: string) {
+  const entry = await tx.entry.findFirst({ where: { id: entryId, userId } });
+  if (!entry) throw new NotFoundError("股票項目不存在");
   return entry;
 }
 
@@ -102,40 +95,31 @@ async function requireCashEntry(tx: Tx, entryId: string, userId: string) {
 }
 
 /**
- * 刪掉一筆 EntryHistory 並把帳修回去。規則完全照 entries.service.ts 的
- * deleteHistory：後續 history 的 running balance 一起位移，Entry.value 由
- * 剩下的最後一筆 balance 回推（一筆都不剩時歸 0）。
+ * 鎖住一筆股利會動到的所有 entry（股票本身＋新舊入帳帳戶），再於鎖內重讀股利。
+ * 同一檔股票的股利操作因此一次只跑一個 —— 連點兩次「再投資」時，第二個請求會等
+ * 第一個 commit，重讀後看到 reinvestedAt 已有值而被擋下，不會重複入帳。
  */
-async function reverseHistory(tx: Tx, historyId: string): Promise<void> {
-  const existing = await tx.entryHistory.findFirst({ where: { id: historyId } });
-  if (!existing) return;
-  const delta = Number(existing.delta);
-
-  await tx.entryHistory.delete({ where: { id: historyId } });
-
-  await tx.entryHistory.updateMany({
-    where: { entryId: existing.entryId, createdAt: { gt: existing.createdAt } },
-    data: { balance: { increment: -delta } },
+async function lockDividend(
+  tx: Tx,
+  id: string,
+  userId: string,
+  extraEntryIds: ReadonlyArray<string | null | undefined> = []
+) {
+  const peek = await tx.dividend.findFirst({
+    where: { id, userId },
+    select: { entryId: true, bankEntryId: true },
   });
-
-  const last = await tx.entryHistory.findFirst({
-    where: { entryId: existing.entryId },
-    orderBy: { createdAt: "desc" },
-  });
-  await tx.entry.update({
-    where: { id: existing.entryId },
-    data: { value: last ? Number(last.balance) : 0 },
-  });
+  if (!peek) throw new NotFoundError("股利紀錄不存在");
+  await lockEntries(tx, userId, [peek.entryId, peek.bankEntryId, ...extraEntryIds]);
+  const dividend = await tx.dividend.findFirst({ where: { id, userId } });
+  if (!dividend) throw new NotFoundError("股利紀錄不存在");
+  return dividend;
 }
 
 /**
  * 把一筆 dividend 造成的所有帳面影響沖掉（history 與收入 transaction），但不刪
- * dividend 本身 —— delete 會刪掉它，update 會接著重放。
- *
- * 沖銷順序是「後寫的先沖」：再投資的兩筆晚於入帳那筆，所以照寫入順序反過來刪。
- * 這不是為了讓算式跑得出正確答案 —— updateMany 只動 balance 不動 delta，且
- * Entry.value 是等所有列都刪完後才由 reverseHistory 用剩下最新一筆回推，兩種
- * 順序最終算出來的帳都一樣。反著刪純粹是遵循「後進先出」的慣例，讀起來直覺。
+ * dividend 本身 —— delete 會刪掉它，update 會接著重放。每一筆都經由
+ * history-ledger 沖銷，所以沖銷順序不影響結果。
  */
 async function unwind(
   tx: Tx,
@@ -148,9 +132,9 @@ async function unwind(
     reinvestBankHistoryId: string | null;
   }
 ): Promise<void> {
-  if (dividend.reinvestHistoryId) await reverseHistory(tx, dividend.reinvestHistoryId);
-  if (dividend.reinvestBankHistoryId) await reverseHistory(tx, dividend.reinvestBankHistoryId);
-  if (dividend.bankHistoryId) await reverseHistory(tx, dividend.bankHistoryId);
+  if (dividend.reinvestHistoryId) await removeHistory(tx, dividend.reinvestHistoryId);
+  if (dividend.reinvestBankHistoryId) await removeHistory(tx, dividend.reinvestBankHistoryId);
+  if (dividend.bankHistoryId) await removeHistory(tx, dividend.bankHistoryId);
   if (dividend.transactionId) {
     await tx.transaction.deleteMany({
       where: { id: dividend.transactionId, userId: dividend.userId },
@@ -163,12 +147,16 @@ export class DividendsService {
     if (!(await entitlementsService.isPremium(userId))) throw new PremiumRequiredError();
 
     return prisma.$transaction(async (tx) => {
+      await lockEntries(tx, userId, [data.entryId, data.bankEntryId]);
       const stock = await requireStockEntry(tx, data.entryId, userId);
 
       let bankHistoryId: string | null = null;
       if (data.bankEntryId) {
         const bank = await requireCashEntry(tx, data.bankEntryId, userId);
-        bankHistoryId = await postHistory(tx, bank, data.amount, null, `${stock.name} 股利`);
+        ({ id: bankHistoryId } = await postHistory(tx, bank.id, {
+          delta: data.amount,
+          note: `${stock.name} 股利`,
+        }));
       }
 
       let transactionId: string | null = null;
@@ -217,8 +205,7 @@ export class DividendsService {
     if (!(await entitlementsService.isPremium(userId))) throw new PremiumRequiredError();
 
     return prisma.$transaction(async (tx) => {
-      const dividend = await tx.dividend.findFirst({ where: { id, userId } });
-      if (!dividend) throw new NotFoundError("股利紀錄不存在");
+      const dividend = await lockDividend(tx, id, userId);
       if (dividend.reinvestedAt) throw new ConflictError("這筆股利已經再投資過了");
       if (data.amount > Number(dividend.amount)) {
         throw new ConflictError("再投資金額不可超過股利金額");
@@ -232,16 +219,17 @@ export class DividendsService {
       let reinvestBankHistoryId: string | null = null;
       if (dividend.bankEntryId) {
         const bank = await requireCashEntry(tx, dividend.bankEntryId, userId);
-        reinvestBankHistoryId = await postHistory(
-          tx,
-          bank,
-          -data.amount,
-          null,
-          `${stock.name} 股利再投資`
-        );
+        ({ id: reinvestBankHistoryId } = await postHistory(tx, bank.id, {
+          delta: -data.amount,
+          note: `${stock.name} 股利再投資`,
+        }));
       }
 
-      const reinvestHistoryId = await postHistory(tx, stock, data.amount, units, "股利再投資");
+      const { id: reinvestHistoryId } = await postHistory(tx, stock.id, {
+        delta: data.amount,
+        units,
+        note: "股利再投資",
+      });
 
       const row = await tx.dividend.update({
         where: { id },
@@ -267,8 +255,7 @@ export class DividendsService {
    */
   async update(id: string, data: UpdateDividend, userId: string) {
     return prisma.$transaction(async (tx) => {
-      const existing = await tx.dividend.findFirst({ where: { id, userId } });
-      if (!existing) throw new NotFoundError("股利紀錄不存在");
+      const existing = await lockDividend(tx, id, userId, [data.bankEntryId]);
       // FIX FOR FINDING 4 (final review) — this guard used to only fire when
       // `data.amount !== undefined`, so a note/date-only PATCH slipped past it
       // and fell through to the full unwind()+replay below, which deletes
@@ -282,20 +269,39 @@ export class DividendsService {
         throw new ConflictError("已再投資的股利不可修改，請刪除後重新建立");
       }
 
-      const stock = await requireStockEntry(tx, existing.entryId, userId);
+      const stock = await requireOwnedEntry(tx, existing.entryId, userId);
 
       const amount = data.amount ?? Number(existing.amount);
       const payDate = data.payDate ? new Date(data.payDate) : existing.payDate;
       const note = data.note === undefined ? existing.note : data.note;
       const bankEntryId = data.bankEntryId === undefined ? existing.bankEntryId : data.bankEntryId;
-      const hadIncome = existing.transactionId !== null;
+      // The user may have deleted the income transaction on its own since;
+      // replaying it would resurrect a row they chose to remove.
+      const hadIncome =
+        existing.transactionId !== null &&
+        (await tx.transaction.count({ where: { id: existing.transactionId, userId } })) > 0;
+      // Replay the bank credit on the day it was first posted, not today —
+      // otherwise editing a July dividend's note in December moves the credit
+      // (and every month-end balance in between) to December.
+      const creditedAt = existing.bankHistoryId
+        ? (
+            await tx.entryHistory.findUnique({
+              where: { id: existing.bankHistoryId },
+              select: { createdAt: true },
+            })
+          )?.createdAt
+        : undefined;
 
       await unwind(tx, existing);
 
       let bankHistoryId: string | null = null;
       if (bankEntryId) {
         const bank = await requireCashEntry(tx, bankEntryId, userId);
-        bankHistoryId = await postHistory(tx, bank, amount, null, `${stock.name} 股利`);
+        ({ id: bankHistoryId } = await postHistory(tx, bank.id, {
+          delta: amount,
+          note: `${stock.name} 股利`,
+          ...(creditedAt ? { createdAt: creditedAt } : {}),
+        }));
       }
 
       let transactionId: string | null = null;
@@ -407,8 +413,7 @@ export class DividendsService {
 
   async delete(id: string, userId: string) {
     await prisma.$transaction(async (tx) => {
-      const dividend = await tx.dividend.findFirst({ where: { id, userId } });
-      if (!dividend) throw new NotFoundError("股利紀錄不存在");
+      const dividend = await lockDividend(tx, id, userId);
       await unwind(tx, dividend);
       await tx.dividend.delete({ where: { id } });
     });

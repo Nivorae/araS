@@ -9,16 +9,41 @@ const STORAGE_KEY = "settings.appLockEnabled";
  */
 export const RELOCK_AFTER_MS = 60_000;
 
+// 最近一次讀到或寫入的開關值。App 進入 inactive／background 時要「當下」決定
+// 蓋不蓋隱私遮罩 —— 等 AsyncStorage 回來，App Switcher 的縮圖可能已經拍完了。
+let lastKnownEnabled = false;
+
 export async function isAppLockEnabled(): Promise<boolean> {
   try {
-    return (await AsyncStorage.getItem(STORAGE_KEY)) === "1";
+    lastKnownEnabled = (await AsyncStorage.getItem(STORAGE_KEY)) === "1";
   } catch {
-    return false;
+    lastKnownEnabled = false;
   }
+  return lastKnownEnabled;
+}
+
+/** 同步版：回傳最近一次讀到或寫入的值，給 AppState 事件用。 */
+export function isAppLockEnabledNow(): boolean {
+  return lastKnownEnabled;
 }
 
 export async function setAppLockEnabled(next: boolean): Promise<void> {
   await AsyncStorage.setItem(STORAGE_KEY, next ? "1" : "0");
+  lastKnownEnabled = next;
+}
+
+/**
+ * 手機有沒有設定任何解鎖方式（密碼或生物辨識）。關掉手機密碼後 Face ID 也會一起
+ * 被移除，`authenticateAsync` 只會回 `passcode_not_set` —— 這時還上鎖，使用者就
+ * 永遠進不了 App。讀取失敗時當作「有」，維持原本的鎖定行為。
+ */
+export async function hasDeviceAuthentication(): Promise<boolean> {
+  try {
+    const level = await LocalAuthentication.getEnrolledLevelAsync();
+    return level !== LocalAuthentication.SecurityLevel.NONE;
+  } catch {
+    return true;
+  }
 }
 
 export type LockAvailability =
@@ -48,8 +73,18 @@ function biometricLabel(types: LocalAuthentication.AuthenticationType[]): string
   return "生物辨識";
 }
 
+// 系統的驗證視窗開著時 App 會進入 inactive，那不是使用者離開 App，不能蓋隱私
+// 遮罩。設定頁開關自己也會跳驗證，所以記在這裡，而不是只記在 AppLockGate。
+let authenticating = false;
+
+/** 系統的生物辨識／密碼視窗是否正開著。 */
+export function isAuthenticating(): boolean {
+  return authenticating;
+}
+
 /** 跳出系統的生物辨識視窗；辨識失敗可改用手機密碼。 */
 export async function authenticate(promptMessage = "解鎖 araS"): Promise<boolean> {
+  authenticating = true;
   try {
     const result = await LocalAuthentication.authenticateAsync({
       promptMessage,
@@ -59,5 +94,7 @@ export async function authenticate(promptMessage = "解鎖 araS"): Promise<boole
     return result.success;
   } catch {
     return false;
+  } finally {
+    authenticating = false;
   }
 }
