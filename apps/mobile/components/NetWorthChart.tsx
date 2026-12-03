@@ -2,6 +2,15 @@ import { useState } from "react";
 import { LayoutChangeEvent, StyleSheet, Text, View } from "react-native";
 import Svg, { Circle, Defs, G, Line, LinearGradient, Path, Rect, Stop } from "react-native-svg";
 import type { NetWorthPoint } from "@repo/shared";
+// Relative, not "@/lib/format": apps/web's vitest loads this file
+// (tests/mobile/chartAxis.test.ts), and there "@" is apps/web.
+import {
+  formatPeriod,
+  formatPeriodRange,
+  formatPeriodWithYear,
+  formatTWD,
+  formatTWDSpoken,
+} from "../lib/format";
 
 const COLOR_LINE = "#374254";
 const COLOR_ASSETS = "#66788E";
@@ -11,6 +20,9 @@ const X_AXIS_H = 20;
 const TOP_PAD = 10;
 const TOOLTIP_W = 168;
 const MAX_X_LABELS = 6;
+// Axis labels and the tooltip sit in fixed-size slots; let them grow with
+// Dynamic Type only this far.
+const LABEL_MAX_FONT_SCALE = 1.2;
 
 // Ticks sit at quarters of a 1 / 2 / 2.5 / 5 / 10 step, so whole-number labels
 // printed 1.5M as "2M" (next to the real 2M) and a 2.5M top line as "3M".
@@ -25,14 +37,19 @@ export function formatY(value: number): string {
   return `${Math.round(value)}`;
 }
 
-function formatFull(v: number): string {
-  const sign = v < 0 ? "-" : "";
-  return (
-    `${sign}NT$` +
-    Math.round(Math.abs(v))
-      .toString()
-      .replace(/\B(?=(\d{3})+(?!\d))/g, ",")
-  );
+/**
+ * What VoiceOver says for the whole chart — the points themselves are only
+ * reachable by touch (tap for the tooltip).
+ */
+export function chartSummary(points: NetWorthPoint[]): string {
+  const first = points[0]!;
+  const last = points[points.length - 1]!;
+  if (points.length === 1) {
+    return `淨資產走勢，${formatPeriodWithYear(first)}，${formatTWDSpoken(first.netWorth)}`;
+  }
+  return `淨資產走勢，${formatPeriodRange(first, last)}，從${formatTWDSpoken(
+    first.netWorth
+  )}到${formatTWDSpoken(last.netWorth)}`;
 }
 
 function niceCeil(max: number): number {
@@ -117,7 +134,13 @@ export function NetWorthChart({ data }: { data: NetWorthPoint[] }) {
   const labelEvery = Math.ceil(points.length / MAX_X_LABELS);
 
   return (
-    <View style={s.wrap} onLayout={onLayout}>
+    <View
+      style={s.wrap}
+      onLayout={onLayout}
+      accessible
+      accessibilityRole="image"
+      accessibilityLabel={chartSummary(points)}
+    >
       {size.w > 0 && (
         <Svg width={size.w} height={size.h}>
           <Defs>
@@ -202,6 +225,7 @@ export function NetWorthChart({ data }: { data: NetWorthPoint[] }) {
             // them a little rather than truncate the number to "18.7…".
             adjustsFontSizeToFit
             minimumFontScale={0.75}
+            maxFontSizeMultiplier={LABEL_MAX_FONT_SCALE}
             style={[s.yLabel, { top: yFor(v) - 7, width: Y_AXIS_W - 4 }]}
           >
             {formatY(v)}
@@ -211,8 +235,13 @@ export function NetWorthChart({ data }: { data: NetWorthPoint[] }) {
       {size.w > 0 && (
         <View style={[s.xRow, { left: Y_AXIS_W, height: X_AXIS_H }]}>
           {points.map((p, i) => (
-            <Text key={`xlabel-${i}`} style={s.xLabel} numberOfLines={1}>
-              {i % labelEvery === 0 ? p.period : ""}
+            <Text
+              key={`xlabel-${i}`}
+              style={s.xLabel}
+              numberOfLines={1}
+              maxFontSizeMultiplier={LABEL_MAX_FONT_SCALE}
+            >
+              {i % labelEvery === 0 ? formatPeriod(p.period) : ""}
             </Text>
           ))}
         </View>
@@ -220,26 +249,28 @@ export function NetWorthChart({ data }: { data: NetWorthPoint[] }) {
 
       {tooltip !== null && points[tooltip] !== undefined && (
         <View style={[s.tooltip, { left: tooltipLeft, top: TOP_PAD + 6 }]} pointerEvents="none">
-          <Text style={s.tooltipPeriod}>{points[tooltip]!.period}</Text>
+          <Text style={s.tooltipPeriod} maxFontSizeMultiplier={LABEL_MAX_FONT_SCALE}>
+            {formatPeriodWithYear(points[tooltip]!)}
+          </Text>
           <View style={s.tooltipRow}>
             <View style={[s.tooltipDot, { backgroundColor: COLOR_LINE }]} />
-            <Text style={s.tooltipText}>
+            <Text style={s.tooltipText} maxFontSizeMultiplier={LABEL_MAX_FONT_SCALE}>
               {"淨資產  "}
-              {formatFull(points[tooltip]!.netWorth)}
+              {formatTWD(points[tooltip]!.netWorth)}
             </Text>
           </View>
           <View style={s.tooltipRow}>
             <View style={[s.tooltipDot, { backgroundColor: COLOR_ASSETS }]} />
-            <Text style={s.tooltipText}>
+            <Text style={s.tooltipText} maxFontSizeMultiplier={LABEL_MAX_FONT_SCALE}>
               {"總資產  "}
-              {formatFull(points[tooltip]!.totalAssets)}
+              {formatTWD(points[tooltip]!.totalAssets)}
             </Text>
           </View>
           <View style={s.tooltipRow}>
             <View style={[s.tooltipDot, { backgroundColor: COLOR_LIABILITIES }]} />
-            <Text style={s.tooltipText}>
+            <Text style={s.tooltipText} maxFontSizeMultiplier={LABEL_MAX_FONT_SCALE}>
               {"總負債  "}
-              {formatFull(points[tooltip]!.totalLiabilities)}
+              {formatTWD(points[tooltip]!.totalLiabilities)}
             </Text>
           </View>
         </View>
@@ -264,7 +295,7 @@ const s = StyleSheet.create({
     paddingHorizontal: 24,
   },
   emptyText: { fontSize: 14, fontWeight: "600", color: "#8e8e93" },
-  emptyHint: { fontSize: 11, color: "#c7c7cc", textAlign: "center" },
+  emptyHint: { fontSize: 11, color: "#6e6e73", textAlign: "center" },
   yLabel: {
     position: "absolute",
     left: 0,
