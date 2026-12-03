@@ -7,6 +7,9 @@ import { useFinanceStore } from "../../store/useFinanceStore";
 import { buildYfSymbol } from "../../lib/stockSymbol";
 import { promptMobileApp } from "../../lib/mobileAppPrompt";
 
+// Up to 4 decimals: FX rates (32.1234) and sub-dollar quotes need them.
+const formatQuote = (n: number) => n.toLocaleString("en-US", { maximumFractionDigits: 4 });
+
 interface ReinvestSheetProps {
   open: boolean;
   dividendId: string;
@@ -35,7 +38,11 @@ export function ReinvestSheet({
   const [amountStr, setAmountStr] = useState(String(dividendAmount));
   const [priceStr, setPriceStr] = useState("");
   const [priceLoading, setPriceLoading] = useState(false);
-  const [currency, setCurrency] = useState("TWD");
+  // How a prefilled foreign price was converted ("現價 USD 150.12 × 匯率 32.1"),
+  // shown under the field. The field itself is always TWD: labelled with the
+  // quote currency, people "corrected" 4,823 back to 150 and recorded ~32× the
+  // units — permanently, in EntryHistory.
+  const [quoteHint, setQuoteHint] = useState<string | null>(null);
   const [fxLoading, setFxLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -46,7 +53,7 @@ export function ReinvestSheet({
     if (!open) return;
     setAmountStr(String(dividendAmount));
     setPriceStr("");
-    setCurrency("TWD");
+    setQuoteHint(null);
     setError(null);
   }, [open, dividendAmount, stockCode]);
 
@@ -65,7 +72,6 @@ export function ReinvestSheet({
         const r = await res.json();
         if (!active || typeof r?.price !== "number") return;
         const cur = r.currency ?? "TWD";
-        if (active) setCurrency(cur);
         if (isTWD || cur === "TWD") {
           setPriceStr(String(r.price));
           return;
@@ -73,7 +79,8 @@ export function ReinvestSheet({
         const fxRes = await fetch(`/api/stocks/price?symbol=${encodeURIComponent(`${cur}TWD=X`)}`);
         const fx = await fxRes.json();
         if (active && typeof fx?.price === "number" && fx.price > 0) {
-          setPriceStr(String(r.price * fx.price));
+          setPriceStr((r.price * fx.price).toFixed(2));
+          setQuoteHint(`現價 ${cur} ${formatQuote(r.price)} × 匯率 ${formatQuote(fx.price)}`);
         }
       } catch {
         // 留空，使用者手填。
@@ -150,7 +157,7 @@ export function ReinvestSheet({
       />
 
       <label className="mt-3 mb-1.5 block text-[13px] text-[#8e8e93]">
-        買入價格{!isTWD ? `（${currency}）` : ""}
+        買入價格（TWD）
         {priceLoading ? "（讀取現價中…）" : ""}
       </label>
       <input
@@ -164,6 +171,7 @@ export function ReinvestSheet({
         className="w-full rounded-[10px] border border-[#e5e5ea] px-3 py-2.5 text-[15px] text-[#1c1c1e] outline-none"
       />
       {!isTWD && fxLoading && <p className="mt-1 text-[12px] text-[#8e8e93]">正在讀取匯率…</p>}
+      {quoteHint && <p className="mt-1 text-[12px] text-[#8e8e93]">{quoteHint}</p>}
 
       <div className="mt-4 flex flex-col gap-1.5 rounded-xl bg-[#f2f2f7] p-3.5">
         {bankName ? (

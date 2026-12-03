@@ -10,6 +10,9 @@ import { CONTENT_MAX_WIDTH, useResponsive } from "@/hooks/useResponsive";
 import { useSheetBottomPadding } from "@/hooks/useSheetBottomPadding";
 import { PAYWALL_SOURCES } from "@/lib/analytics";
 
+// Up to 4 decimals: FX rates (32.1234) and sub-dollar quotes need them.
+const formatQuote = (n: number) => n.toLocaleString("en-US", { maximumFractionDigits: 4 });
+
 interface ReinvestSheetProps {
   visible: boolean;
   dividendId: string;
@@ -43,7 +46,11 @@ export default function ReinvestSheet({
   const [amountStr, setAmountStr] = useState(String(dividendAmount));
   const [priceStr, setPriceStr] = useState("");
   const [priceLoading, setPriceLoading] = useState(false);
-  const [currency, setCurrency] = useState("TWD");
+  // How a prefilled foreign price was converted ("現價 USD 150.12 × 匯率 32.1"),
+  // shown under the field. The field itself is always TWD: labelled with the
+  // quote currency, people "corrected" 4,823 back to 150 and recorded ~32× the
+  // units — permanently, in EntryHistory.
+  const [quoteHint, setQuoteHint] = useState<string | null>(null);
   // FIX FOR FINDING 1 — mirrors DividendForm.tsx's fxLoading: true while the
   // price + FX quote are in flight for a non-TWD holding, gating submission so
   // a user can't confirm against a foreign-currency price that hasn't been
@@ -64,7 +71,7 @@ export default function ReinvestSheet({
     if (!visible) return;
     setAmountStr(String(dividendAmount));
     setPriceStr("");
-    setCurrency("TWD");
+    setQuoteHint(null);
     setError(null);
   }, [visible, dividendAmount, stockCode]);
 
@@ -104,7 +111,6 @@ export default function ReinvestSheet({
         );
         if (!active || typeof r?.price !== "number") return;
         const cur = r.currency ?? "TWD";
-        if (active) setCurrency(cur);
         if (isTWD || cur === "TWD") {
           setPriceStr(String(r.price));
           return;
@@ -113,9 +119,10 @@ export default function ReinvestSheet({
           `/api/stocks/price?symbol=${encodeURIComponent(`${cur}TWD=X`)}`
         );
         if (active && typeof fx?.price === "number" && fx.price > 0) {
-          setPriceStr(String(r.price * fx.price));
+          setPriceStr((r.price * fx.price).toFixed(2));
+          setQuoteHint(`現價 ${cur} ${formatQuote(r.price)} × 匯率 ${formatQuote(fx.price)}`);
         }
-        // 抓不到匯率就留空讓使用者手填 —— 手填的是 TWD 價格，見下方幣別提示。
+        // 抓不到匯率就留空讓使用者手填 —— 欄位標的是 TWD，手填的也是台幣價格。
       } catch {
         // 留空，使用者手填。
       } finally {
@@ -202,7 +209,7 @@ export default function ReinvestSheet({
         />
 
         <Text style={s.label}>
-          買入價格{!isTWD ? `（${currency}）` : ""}
+          買入價格（TWD）
           {priceLoading ? "（讀取現價中…）" : ""}
         </Text>
         <TextInput
@@ -219,6 +226,7 @@ export default function ReinvestSheet({
         {/* FIX FOR FINDING 1 — surface the in-flight FX fetch, same as
                 DividendForm.tsx, so the user knows why 確認再投資 is disabled. */}
         {!isTWD && fxLoading && <Text style={s.fxHint}>正在讀取匯率…</Text>}
+        {quoteHint && <Text style={s.fxHint}>{quoteHint}</Text>}
 
         <View style={s.summary}>
           {bankName ? (
