@@ -4,6 +4,7 @@ import { ReinvestDividendSchema } from "@repo/shared";
 import { dividendsService } from "@/services/dividends.service";
 import { mapDividendError } from "@/lib/dividend-error";
 import { ok, err } from "@/lib/api-response";
+import { readJson } from "@/lib/read-json";
 import { logSecurityEvent } from "@/lib/security-log";
 
 type Ctx = { params: Promise<{ id: string }> };
@@ -19,7 +20,7 @@ export async function POST(req: NextRequest, { params }: Ctx) {
       return err("UNAUTHORIZED", "Authentication required", 401);
     }
     const { id } = await params;
-    const data = ReinvestDividendSchema.parse(await req.json());
+    const data = ReinvestDividendSchema.parse(await readJson(req));
     return ok(await dividendsService.reinvest(id, data, userId));
   } catch (e) {
     return mapDividendError(e, {

@@ -26,15 +26,18 @@ describe("TransactionsService.list", () => {
       expect.objectContaining({ where: expect.objectContaining({ userId: USER_ID }) })
     );
   });
-  it("filters by userId and month", async () => {
+  it("filters by userId and the month's UTC calendar bounds", async () => {
     vi.mocked(prisma.transaction.findMany).mockResolvedValue([]);
-    await transactionsService.list(USER_ID, "2026-05");
+    await transactionsService.list(USER_ID, "2026-12");
     expect(prisma.transaction.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: expect.objectContaining({
+        where: {
           userId: USER_ID,
-          date: expect.objectContaining({ gte: expect.any(Date) }),
-        }),
+          date: {
+            gte: new Date("2026-12-01T00:00:00.000Z"),
+            lt: new Date("2027-01-01T00:00:00.000Z"),
+          },
+        },
       })
     );
   });

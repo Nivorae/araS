@@ -1,3 +1,4 @@
+import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { d } from "@/lib/serialize";
 import type { CreateTransaction } from "@repo/shared";
@@ -17,17 +18,21 @@ function serializeTransaction(tx: {
 }
 
 export class TransactionsService {
+  // `month` is "YYYY-MM" (the route validates it). Dates are stored as their
+  // calendar day's UTC midnight, so the month's bounds are UTC midnights too:
+  // the server's local midnight put the first and last day of a month on the
+  // wrong side whenever it didn't run in UTC.
   async list(userId: string, month?: string) {
-    let where: Record<string, unknown> = { userId };
+    const where: Prisma.TransactionWhereInput = { userId };
     if (month) {
-      const [year, m] = month.split("-").map(Number);
-      if (year && m) {
-        const start = new Date(year, m - 1, 1);
-        const end = new Date(year, m, 1);
-        where = { userId, date: { gte: start, lt: end } };
-      }
+      const [year, m] = month.split("-").map(Number) as [number, number];
+      where.date = { gte: new Date(Date.UTC(year, m - 1, 1)), lt: new Date(Date.UTC(year, m, 1)) };
     }
-    const rows = await prisma.transaction.findMany({ where, orderBy: { date: "desc" } });
+    // createdAt breaks ties so same-day transactions keep a stable order.
+    const rows = await prisma.transaction.findMany({
+      where,
+      orderBy: [{ date: "desc" }, { createdAt: "desc" }],
+    });
     return rows.map(serializeTransaction);
   }
 

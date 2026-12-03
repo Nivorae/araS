@@ -3,6 +3,7 @@ import { auth } from "@clerk/nextjs/server";
 import { CreateEntrySchema } from "@repo/shared";
 import { entriesService, EntryLimitError } from "@/services/entries.service";
 import { ok, err, handleError } from "@/lib/api-response";
+import { readJson } from "@/lib/read-json";
 import { logSecurityEvent } from "@/lib/security-log";
 
 export async function GET() {
@@ -26,7 +27,7 @@ export async function POST(req: NextRequest) {
       logSecurityEvent({ type: "auth_fail", resource: "/api/entries" });
       return err("UNAUTHORIZED", "Unauthorized", 401);
     }
-    const data = CreateEntrySchema.parse(await req.json());
+    const data = CreateEntrySchema.parse(await readJson(req));
     const entry = await entriesService.create(data, userId);
     return ok(entry, 201);
   } catch (e) {

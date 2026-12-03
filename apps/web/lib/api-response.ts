@@ -3,6 +3,7 @@ import { ZodError } from "zod";
 import { Prisma } from "@prisma/client";
 import * as Sentry from "@sentry/nextjs";
 import type { ApiSuccess, ApiError, PaginationMeta } from "@repo/shared";
+import { BadRequestError } from "@/lib/read-json";
 
 export function ok<T>(data: T, status = 200, meta?: PaginationMeta): NextResponse {
   const body: ApiSuccess<T> = {
@@ -44,6 +45,9 @@ const CLIENT_DB_ERRORS: Record<string, [code: string, message: string, status: n
 };
 
 export function handleError(e: unknown): NextResponse {
+  if (e instanceof BadRequestError) {
+    return err(e.code, e.message, e.status);
+  }
   if (e instanceof ZodError) {
     return err("VALIDATION_ERROR", validationMessage(e), 400, e.flatten());
   }
