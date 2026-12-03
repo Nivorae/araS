@@ -131,6 +131,17 @@
   .animate-tab-enter {
     animation: none !important;
   }
+
+  /* Sheet and page slides, hops and fades (many set inline) finish at once
+     instead of being removed, so anything timed to them still completes. The
+     spinner keeps turning: it is the only sign that something is loading. */
+  *:not(.animate-spin),
+  *:not(.animate-spin)::before,
+  *:not(.animate-spin)::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }
 
 @keyframes modal-slide-up {

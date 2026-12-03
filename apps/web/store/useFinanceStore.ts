@@ -19,6 +19,7 @@ import type {
   TransferEntry,
   TransferResult,
 } from "@repo/shared";
+import { apiRequest, errorMessage } from "@/lib/api-client";
 
 function uuid() {
   return crypto.randomUUID();
@@ -28,20 +29,11 @@ function now() {
   return new Date().toISOString();
 }
 
-async function apiFetch<T>(url: string, options?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
-    headers: { "Content-Type": "application/json" },
-    ...options,
-  });
-  const json = await res.json();
-  if (!json.success) {
-    // Keep the envelope's error code (e.g. ENTRY_LIMIT_REACHED) so callers can
-    // branch on it instead of matching message text.
-    throw Object.assign(new Error(json.error?.message ?? "API error"), {
-      code: json.error?.code as string | undefined,
-    });
-  }
-  return json.data as T;
+// Failures throw an ApiError carrying the envelope's code (e.g.
+// ENTRY_LIMIT_REACHED) so callers can branch on it instead of matching message
+// text, and a zh-TW message even when the body was an HTML error page.
+function apiFetch<T>(url: string, options?: RequestInit): Promise<T> {
+  return apiRequest<T>(url, { headers: { "Content-Type": "application/json" }, ...options });
 }
 
 // PUT /api/entries/:id returns the bare Entry row — no `units`, `loan` or
@@ -201,7 +193,7 @@ export const useFinanceStore = create<FinanceState>()((set, get) => ({
         lastFetchedAt: Date.now(),
       }));
     } catch (e) {
-      set({ loading: false, error: e instanceof Error ? e.message : "讀取資料失敗" });
+      set({ loading: false, error: errorMessage(e, "讀取資料失敗") });
       return;
     }
     // Posts any recurring transactions that came due. It doesn't touch entry
@@ -406,25 +398,13 @@ export const useFinanceStore = create<FinanceState>()((set, get) => ({
       return;
     }
 
-    // Not routed through apiFetch — the caller needs the error `code`
-    // (e.g. INSUFFICIENT_BALANCE) to show a specific message, and
-    // apiFetch's thrown Error only carries the message text.
-    const res = await fetch("/api/entries/transfer", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(data),
-    });
-    const json = await res.json();
-    if (!json.success) {
-      throw Object.assign(new Error(json.error?.message ?? "轉帳失敗"), {
-        code: json.error?.code as string | undefined,
-      });
-    }
-
     // The response carries both updated entries. Merging them instead of
     // re-reading the list means a failed read-back can no longer report a
     // transfer that went through as failed — inviting a duplicate retry.
-    const { from, to } = json.data as TransferResult;
+    const { from, to } = await apiFetch<TransferResult>("/api/entries/transfer", {
+      method: "POST",
+      body: JSON.stringify(data),
+    });
     set((s) => {
       const entries = s.entries.map((e) =>
         e.id === from.id ? mergeEntry(e, from) : e.id === to.id ? mergeEntry(e, to) : e

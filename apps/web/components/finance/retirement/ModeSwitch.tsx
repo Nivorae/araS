@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
+import { Spinner } from "../../ui/Spinner";
 
 // Web port of apps/mobile/components/retirement/ModeSwitch.tsx.
 
@@ -101,9 +102,12 @@ const OPTIONS: { value: PlanMode; label: string }[] = [
 export function ModeToggle({
   value,
   onChange,
+  busyValue = null,
 }: {
   value: PlanMode;
   onChange: (v: PlanMode) => void;
+  /** A tab whose tap is waiting on the Premium check: shows a spinner. */
+  busyValue?: PlanMode | null;
 }) {
   const index = OPTIONS.findIndex((o) => o.value === value);
   return (
@@ -119,17 +123,20 @@ export function ModeToggle({
       />
       {OPTIONS.map((o) => {
         const active = o.value === value;
+        const busy = o.value === busyValue;
         return (
           <button
             key={o.value}
             type="button"
             role="tab"
             aria-selected={active}
+            aria-busy={busy || undefined}
             onClick={() => onChange(o.value)}
-            className="relative z-10 flex-1 cursor-pointer py-2.5 text-[14px] font-semibold transition-colors duration-300"
+            className="relative z-10 flex flex-1 cursor-pointer items-center justify-center gap-1.5 py-2.5 text-[14px] font-semibold transition-colors duration-300"
             style={{ color: active ? "#1c1c1e" : "#8e8e93" }}
           >
             {o.label}
+            {busy && <Spinner size={12} />}
           </button>
         );
       })}

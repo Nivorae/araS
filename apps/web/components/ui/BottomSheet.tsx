@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { useModalLayer } from "../../hooks/useModalLayer";
 
 // Web port of apps/mobile/components/BottomSheet.tsx: the backdrop fades in
 // place and only the panel slides (never the whole overlay), content stays
@@ -42,8 +43,7 @@ export function BottomSheet({
   const [shown, setShown] = useState(false);
   const onClosedRef = useRef(onClosed);
   onClosedRef.current = onClosed;
-  const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
+  const panelRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (open) {
@@ -66,14 +66,9 @@ export function BottomSheet({
     return () => clearTimeout(t);
   }, [open]);
 
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onCloseRef.current();
-    };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [open]);
+  // Only the top sheet answers Escape — a date picker over a record form
+  // closes alone instead of taking the form (and its edits) with it.
+  useModalLayer(open && mounted, panelRef, { onEscape: onClose });
 
   if (!mounted || typeof document === "undefined") return null;
 
@@ -90,10 +85,12 @@ export function BottomSheet({
       />
       <div className="pointer-events-none absolute inset-x-0 bottom-0 flex justify-center">
         <div
+          ref={panelRef}
           role="dialog"
           aria-modal="true"
           aria-label={label}
-          className={`pointer-events-auto flex w-full max-w-md flex-col overflow-hidden rounded-t-[20px] bg-white md:max-w-xl lg:max-w-2xl ${panelClassName}`}
+          tabIndex={-1}
+          className={`pointer-events-auto flex w-full max-w-md flex-col overflow-hidden rounded-t-[20px] bg-white outline-none md:max-w-xl lg:max-w-2xl ${panelClassName}`}
           style={{
             maxHeight,
             transform: shown ? "translateY(0)" : "translateY(100%)",

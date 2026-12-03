@@ -4,6 +4,7 @@ import { useEffect } from "react";
 import { useFinanceStore } from "@/store/useFinanceStore";
 import { createAccountChangeTracker } from "@/lib/accountChange";
 import { clearCachedFetch } from "@/hooks/useCachedFetch";
+import { setUnauthorizedHandler } from "@/lib/api-client";
 
 /**
  * Drop everything cached for the current account. The store and fetch caches
@@ -35,7 +36,7 @@ export async function signOutAndClear(signOut: () => Promise<unknown>) {
 const trackAccount = createAccountChangeTracker(clearAccountData);
 
 export function FinanceDataProvider() {
-  const { isLoaded, isSignedIn, userId } = useAuth();
+  const { isLoaded, isSignedIn, userId, signOut } = useAuth();
   const fetchAll = useFinanceStore((s) => s.fetchAll);
 
   useEffect(() => {
@@ -43,6 +44,24 @@ export function FinanceDataProvider() {
     trackAccount(userId ?? null);
     fetchAll(!!isSignedIn);
   }, [isLoaded, isSignedIn, userId, fetchAll]);
+
+  // A 401 while Clerk still reports a session means it was revoked or expired
+  // server-side: every request would keep failing, so sign out and send the
+  // user to sign in again, back to this page afterwards. Once per session —
+  // the requests already in flight fail the same way.
+  useEffect(() => {
+    if (!isSignedIn) return;
+    let handled = false;
+    setUnauthorizedHandler(() => {
+      if (handled) return;
+      handled = true;
+      const back = window.location.pathname + window.location.search;
+      void signOutAndClear(() =>
+        signOut({ redirectUrl: `/sign-in?redirect_url=${encodeURIComponent(back)}` })
+      ).catch(() => {});
+    });
+    return () => setUnauthorizedHandler(null);
+  }, [isSignedIn, signOut]);
 
   return null;
 }

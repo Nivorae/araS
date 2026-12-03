@@ -142,3 +142,13 @@ export function getNodeIcon(topName: string, nodeName: string): LucideIcon {
   const node = findNode(top.children, nodeName);
   return node?.icon ?? top.children[0]?.icon ?? Wallet;
 }
+
+/**
+ * Text colour for labels drawn on a category colour: dark on the pale ones
+ * (負債's #C7C7D4 takes white at only 1.67:1), white on the rest.
+ */
+export function textOnColor(hex: string): string {
+  const n = parseInt(hex.replace("#", ""), 16);
+  const brightness = 0.299 * ((n >> 16) & 255) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255);
+  return brightness > 160 ? "#1c1c1e" : "#ffffff";
+}

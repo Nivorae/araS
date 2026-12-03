@@ -167,7 +167,8 @@ export function niceMax(v: number): number {
 
 /** Keep only digits and one decimal point — what the salary inputs store. */
 export function sanitizeAmountInput(raw: string): string {
-  const cleaned = raw.replace(/[^0-9.]/g, "");
+  // NFKC first: full-width IME digits would otherwise be stripped as non-digits.
+  const cleaned = raw.normalize("NFKC").replace(/[^0-9.]/g, "");
   const dot = cleaned.indexOf(".");
   return dot === -1
     ? cleaned

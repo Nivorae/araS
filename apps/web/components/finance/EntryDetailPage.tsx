@@ -10,7 +10,10 @@ import { BottomSheet } from "../ui/BottomSheet";
 import { ConfirmSheet, NoticeSheet } from "../ui/ConfirmSheet";
 import { DateField } from "../ui/DatePickerSheet";
 import { BankLogo } from "../ui/BankLogo";
+import { FitText } from "../ui/FitText";
 import { useFinanceStore } from "../../store/useFinanceStore";
+import { useModalLayer } from "../../hooks/useModalLayer";
+import { apiRequest, errorMessage, readApiResponse } from "../../lib/api-client";
 import { formatCurrency, formatThousands, toIntegerDigits } from "../../lib/format";
 import { buildYfSymbol, STOCK_CATS } from "../../lib/stockSymbol";
 import { fetchTwdQuote } from "../../lib/twdQuote";
@@ -55,9 +58,11 @@ function formatDelta(d: number) {
   return `${d >= 0 ? "+" : ""}${formatCurrency(d)}`;
 }
 // formatCurrency prefixes "NT$" — split it off so the header can render it as
-// a small corner label instead of inline.
-function formatValueDigits(amount: number) {
-  return formatCurrency(amount).replace(/^[^\d-]+/, "");
+// a small corner label instead of inline. Formatted from the absolute value:
+// a negative came out as "-$1,000" with the "$" left in.
+export function formatValueDigits(amount: number) {
+  const digits = formatCurrency(Math.abs(amount)).replace(/^[^\d]+/, "");
+  return Math.round(amount) < 0 ? `-${digits}` : digits;
 }
 function monthGroupLabel(iso: string) {
   const d = new Date(iso);
@@ -230,6 +235,9 @@ export function EntryDetailPage({
   const [editDeleting, setEditDeleting] = useState(false);
   const [confirmDeleteHistory, setConfirmDeleteHistory] = useState(false);
 
+  const pageRef = useRef<HTMLDivElement>(null);
+  useModalLayer(open, pageRef, { onEscape: onClose });
+
   const isStockEntry =
     !!entry && STOCK_PICKER_CATEGORIES.includes(entry.subCategory) && !!entry.stockCode;
 
@@ -246,11 +254,10 @@ export function EntryDetailPage({
     const token = ++historyToken.current;
     setHistoryLoading(true);
     try {
-      const res = await fetch(`/api/entries/${entryId}/history`);
-      const json = await res.json();
-      if (token !== historyToken.current || !json.success) return null;
-      setHistory(json.data);
-      return json.data as EntryHistory[];
+      const rows = await apiRequest<EntryHistory[]>(`/api/entries/${entryId}/history`);
+      if (token !== historyToken.current) return null;
+      setHistory(rows);
+      return rows;
     } catch {
       return null;
     } finally {
@@ -334,18 +341,23 @@ export function EntryDetailPage({
   // A 404 means the record was already removed elsewhere (a double click, a
   // concurrent delete) — close quietly and resync instead of alarming.
   async function runHistoryMutation(req: () => Promise<Response>) {
+    let res: Response;
     try {
-      const res = await req();
-      if (res.ok || res.status === 404) {
-        setEditOpen(false);
-        await resync();
-        return;
-      }
-      const json = await res.json().catch(() => null);
-      setNotice({ title: "操作失敗", message: json?.error?.message ?? "請重試" });
+      res = await req();
     } catch {
       // Network interrupted — keep the sheet open so the edit isn't lost.
       setNotice({ title: "網路連線中斷", message: "儲存未完成，請確認網路後再試一次。" });
+      return;
+    }
+    if (res.ok || res.status === 404) {
+      setEditOpen(false);
+      await resync();
+      return;
+    }
+    try {
+      await readApiResponse(res, "請重試");
+    } catch (e) {
+      setNotice({ title: "操作失敗", message: errorMessage(e, "請重試") });
     }
   }
 
@@ -398,7 +410,7 @@ export function EntryDetailPage({
       setShowDeleteConfirm(false);
     } catch (e) {
       setShowDeleteConfirm(false);
-      setNotice({ title: "操作失敗", message: e instanceof Error ? e.message : "請重試" });
+      setNotice({ title: "操作失敗", message: errorMessage(e, "請重試") });
     } finally {
       setIsDeleting(false);
     }
@@ -412,7 +424,13 @@ export function EntryDetailPage({
 
   return (
     <div
-      className={`fixed inset-0 z-[60] overflow-y-auto bg-[#f2f2f7] transition-transform duration-300 ease-in-out ${
+      ref={pageRef}
+      role="dialog"
+      aria-modal="true"
+      aria-label={entry?.name ?? "項目明細"}
+      tabIndex={-1}
+      inert={!open}
+      className={`fixed inset-0 z-[60] overflow-y-auto bg-[#f2f2f7] transition-transform duration-300 ease-in-out outline-none ${
         open ? "translate-x-0" : "pointer-events-none translate-x-full"
       }`}
       aria-hidden={!open}
@@ -422,6 +440,7 @@ export function EntryDetailPage({
           {/* Header */}
           <div className="flex items-center justify-between px-4 pt-12 pb-3">
             <button
+              type="button"
               onClick={onClose}
               aria-label="返回"
               className="flex h-10 w-10 cursor-pointer items-center justify-center active:opacity-60"
@@ -483,16 +502,16 @@ export function EntryDetailPage({
                 </span>
               )}
             </div>
-            <div className="flex items-end gap-1">
-              <p
-                className="text-[48px] leading-none font-extrabold tracking-[-1px] text-[#1c1c1e]"
-                data-testid="entry-value"
-              >
-                {formatValueDigits(
-                  isStockEntry && currentMarketValue != null ? currentMarketValue : entry.value
-                )}
+            {/* Shrinks to fit: an eight-figure property overflowed a 320px screen. */}
+            <div className="flex max-w-full items-end gap-1">
+              <p className="min-w-0 text-[#1c1c1e]" data-testid="entry-value">
+                <FitText fontSize={48} className="leading-none font-extrabold tracking-[-1px]">
+                  {formatValueDigits(
+                    isStockEntry && currentMarketValue != null ? currentMarketValue : entry.value
+                  )}
+                </FitText>
               </p>
-              <span className="mb-1 text-[15px] font-semibold text-[#8e8e93]">NT$</span>
+              <span className="mb-1 shrink-0 text-[15px] font-semibold text-[#8e8e93]">NT$</span>
             </div>
             {isStockEntry && currentMarketValue == null && stockPriceLoading && (
               <div className="mt-1 flex items-center gap-1.5 text-[#8e8e93]">
@@ -546,7 +565,9 @@ export function EntryDetailPage({
               交易記錄
             </p>
             {historyLoading && history.length === 0 ? (
-              <p className="py-8 text-center text-[14px] text-[#c7c7cc]">載入中...</p>
+              <p role="status" className="py-8 text-center text-[14px] text-[#c7c7cc]">
+                載入中...
+              </p>
             ) : history.length === 0 ? (
               <p className="py-8 text-center text-[14px] text-[#c7c7cc]">尚無記錄</p>
             ) : (
@@ -599,88 +620,103 @@ export function EntryDetailPage({
         <div className="mx-auto mb-4 h-1 w-10 rounded-full bg-[#e5e5ea]" />
         <p className="mb-5 text-center text-[16px] font-semibold text-[#1c1c1e]">編輯記錄</p>
 
-        <div className="overflow-hidden rounded-2xl bg-[#f2f2f7]">
-          <div className="flex items-center justify-between px-4 py-3">
-            <p className="text-[15px] text-[#1c1c1e]">日期</p>
-            <DateField value={editDate} onChange={setEditDate} ariaLabel="日期" />
+        {/* A form so Enter in a field saves. */}
+        <form
+          noValidate
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!busy) void handleSave();
+          }}
+        >
+          <div className="overflow-hidden rounded-2xl bg-[#f2f2f7]">
+            <div className="flex items-center justify-between px-4 py-3">
+              <p className="text-[15px] text-[#1c1c1e]">日期</p>
+              <DateField value={editDate} onChange={setEditDate} ariaLabel="日期" />
+            </div>
+            <div className="mx-4 h-px bg-white/70" />
+            <label className="flex items-center justify-between px-4 py-3">
+              <span className="text-[15px] text-[#1c1c1e]">變動金額</span>
+              <input
+                type="text"
+                inputMode="numeric"
+                value={formatThousands(editDelta)}
+                onChange={(e) => setEditDelta(toIntegerDigits(e.target.value))}
+                placeholder="0"
+                aria-label="變動金額"
+                className="ml-4 min-w-0 flex-1 bg-transparent text-right text-[16px] font-semibold text-[#1c1c1e] outline-none placeholder:text-[#c7c7cc]"
+              />
+            </label>
+            {isStockEntry && (
+              <>
+                <div className="mx-4 h-px bg-white/70" />
+                <label className="flex items-center justify-between px-4 py-3">
+                  <span className="text-[15px] text-[#1c1c1e]">持有股數</span>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    value={editUnits}
+                    onChange={(e) =>
+                      setEditUnits(e.target.value.normalize("NFKC").replace(/[^\d.]/g, ""))
+                    }
+                    placeholder="0"
+                    aria-label="持有股數"
+                    className="ml-4 min-w-0 flex-1 bg-transparent text-right text-[16px] text-[#1c1c1e] outline-none placeholder:text-[#c7c7cc]"
+                  />
+                </label>
+                <div className="mx-4 h-px bg-white/70" />
+                <label className="flex items-center justify-between px-4 py-3">
+                  <span className="text-[15px] text-[#1c1c1e]">單股成交價</span>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    value={editPricePerShare}
+                    onChange={(e) =>
+                      setEditPricePerShare(e.target.value.normalize("NFKC").replace(/[^\d.]/g, ""))
+                    }
+                    placeholder="0"
+                    aria-label="單股成交價"
+                    className="ml-4 min-w-0 flex-1 bg-transparent text-right text-[16px] text-[#1c1c1e] outline-none placeholder:text-[#c7c7cc]"
+                  />
+                </label>
+              </>
+            )}
+            <div className="mx-4 h-px bg-white/70" />
+            <label className="flex items-center justify-between px-4 py-3">
+              <span className="text-[15px] text-[#1c1c1e]">備註</span>
+              <input
+                type="text"
+                value={editNote}
+                onChange={(e) => setEditNote(e.target.value)}
+                placeholder="選填（最多 10 字）"
+                maxLength={10}
+                aria-label="備註"
+                className="ml-4 min-w-0 flex-1 bg-transparent text-right text-[16px] text-[#1c1c1e] outline-none placeholder:text-[#c7c7cc]"
+              />
+            </label>
           </div>
-          <div className="mx-4 h-px bg-white/70" />
-          <label className="flex items-center justify-between px-4 py-3">
-            <span className="text-[15px] text-[#1c1c1e]">變動金額</span>
-            <input
-              type="text"
-              inputMode="numeric"
-              value={formatThousands(editDelta)}
-              onChange={(e) => setEditDelta(toIntegerDigits(e.target.value))}
-              placeholder="0"
-              aria-label="變動金額"
-              className="ml-4 min-w-0 flex-1 bg-transparent text-right text-[15px] font-semibold text-[#1c1c1e] outline-none placeholder:text-[#c7c7cc]"
-            />
-          </label>
-          {isStockEntry && (
-            <>
-              <div className="mx-4 h-px bg-white/70" />
-              <label className="flex items-center justify-between px-4 py-3">
-                <span className="text-[15px] text-[#1c1c1e]">持有股數</span>
-                <input
-                  type="text"
-                  inputMode="decimal"
-                  value={editUnits}
-                  onChange={(e) => setEditUnits(e.target.value.replace(/[^\d.]/g, ""))}
-                  placeholder="0"
-                  aria-label="持有股數"
-                  className="ml-4 min-w-0 flex-1 bg-transparent text-right text-[15px] text-[#1c1c1e] outline-none placeholder:text-[#c7c7cc]"
-                />
-              </label>
-              <div className="mx-4 h-px bg-white/70" />
-              <label className="flex items-center justify-between px-4 py-3">
-                <span className="text-[15px] text-[#1c1c1e]">單股成交價</span>
-                <input
-                  type="text"
-                  inputMode="decimal"
-                  value={editPricePerShare}
-                  onChange={(e) => setEditPricePerShare(e.target.value.replace(/[^\d.]/g, ""))}
-                  placeholder="0"
-                  aria-label="單股成交價"
-                  className="ml-4 min-w-0 flex-1 bg-transparent text-right text-[15px] text-[#1c1c1e] outline-none placeholder:text-[#c7c7cc]"
-                />
-              </label>
-            </>
-          )}
-          <div className="mx-4 h-px bg-white/70" />
-          <label className="flex items-center justify-between px-4 py-3">
-            <span className="text-[15px] text-[#1c1c1e]">備註</span>
-            <input
-              type="text"
-              value={editNote}
-              onChange={(e) => setEditNote(e.target.value)}
-              placeholder="選填（最多 10 字）"
-              maxLength={10}
-              aria-label="備註"
-              className="ml-4 min-w-0 flex-1 bg-transparent text-right text-[15px] text-[#1c1c1e] outline-none placeholder:text-[#c7c7cc]"
-            />
-          </label>
-        </div>
 
-        <div className="mt-4 flex gap-3">
-          <button
-            onClick={() => setEditOpen(false)}
-            disabled={busy}
-            className="flex-1 cursor-pointer rounded-full border border-[#e5e5ea] py-3 text-[15px] font-semibold text-[#1c1c1e] active:bg-[#f2f2f7] disabled:opacity-40"
-          >
-            取消
-          </button>
-          <button
-            onClick={handleSave}
-            disabled={busy}
-            className="flex flex-1 cursor-pointer items-center justify-center rounded-full bg-[#1c1c1e] py-3 text-[15px] font-semibold text-white active:opacity-80 disabled:opacity-40"
-          >
-            {editSaving ? <Spinner size={16} /> : "儲存"}
-          </button>
-        </div>
+          <div className="mt-4 flex gap-3">
+            <button
+              type="button"
+              onClick={() => setEditOpen(false)}
+              disabled={busy}
+              className="flex-1 cursor-pointer rounded-full border border-[#e5e5ea] py-3 text-[15px] font-semibold text-[#1c1c1e] active:bg-[#f2f2f7] disabled:opacity-40"
+            >
+              取消
+            </button>
+            <button
+              type="submit"
+              disabled={busy}
+              className="flex flex-1 cursor-pointer items-center justify-center rounded-full bg-[#1c1c1e] py-3 text-[15px] font-semibold text-white active:opacity-80 disabled:opacity-40"
+            >
+              {editSaving ? <Spinner size={16} label="儲存中" /> : "儲存"}
+            </button>
+          </div>
+        </form>
 
         {!confirmDeleteHistory ? (
           <button
+            type="button"
             onClick={() => setConfirmDeleteHistory(true)}
             disabled={busy}
             className="mt-3 flex w-full cursor-pointer items-center justify-center gap-2 rounded-full border border-[#ff3b30] py-3 text-[15px] font-semibold text-[#ff3b30] active:bg-[#fff2f1] disabled:opacity-40"
@@ -690,11 +726,12 @@ export function EntryDetailPage({
           </button>
         ) : (
           <button
+            type="button"
             onClick={handleDeleteHistoryRecord}
             disabled={busy}
             className="mt-3 flex w-full cursor-pointer items-center justify-center rounded-full bg-[#ff3b30] py-3 text-[15px] font-semibold text-white active:opacity-80 disabled:opacity-40"
           >
-            {editDeleting ? <Spinner size={16} /> : "確認刪除"}
+            {editDeleting ? <Spinner size={16} label="刪除中" /> : "確認刪除"}
           </button>
         )}
       </BottomSheet>

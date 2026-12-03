@@ -44,3 +44,16 @@ export const TwoSegments: Story = {
     value: "asset",
   },
 };
+
+/** A gated segment waiting on the Premium check after a tap. */
+export const BusySegment: Story = {
+  args: {
+    options: [
+      { value: "trend", label: "走勢" },
+      { value: "allocation", label: "配置" },
+      { value: "dividends", label: "股息" },
+    ],
+    value: "trend",
+    busyValue: "allocation",
+  },
+};

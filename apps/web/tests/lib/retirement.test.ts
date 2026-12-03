@@ -48,6 +48,8 @@ describe("retirement lib (web port of apps/mobile/lib/retirement.ts)", () => {
 
   it("amount input helpers strip junk and format thousands", () => {
     expect(sanitizeAmountInput("NT$ 1,234.5.6")).toBe("1234.56");
+    // Full-width digits and point from a CJK IME are kept, not stripped.
+    expect(sanitizeAmountInput("１２，３４５．６")).toBe("12345.6");
     expect(withThousands("1234567")).toBe("1,234,567");
     expect(withThousands("1234.")).toBe("1,234.");
     expect(withThousands("")).toBe("");
