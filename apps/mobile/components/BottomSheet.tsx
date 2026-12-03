@@ -113,14 +113,27 @@ export function BottomSheet({
       onRequestClose={onClose}
       onDismiss={notifyClosed}
     >
-      <Animated.View style={[StyleSheet.absoluteFill, s.backdrop, { opacity: progress }]}>
-        {dismissOnBackdrop && <Pressable style={StyleSheet.absoluteFill} onPress={onClose} />}
+      {/* onAccessibilityEscape：VoiceOver 的雙指 Z 手勢關閉面板 —— 沒有「取消」鈕的
+          面板，這是 VoiceOver 使用者唯一的關法。焦點在黑底或面板裡都要接得到。 */}
+      <Animated.View
+        style={[StyleSheet.absoluteFill, s.backdrop, { opacity: progress }]}
+        onAccessibilityEscape={onClose}
+      >
+        {dismissOnBackdrop && (
+          <Pressable
+            style={StyleSheet.absoluteFill}
+            onPress={onClose}
+            accessibilityRole="button"
+            accessibilityLabel="關閉"
+          />
+        )}
       </Animated.View>
       {/* box-none：空白處的點擊穿過去落到黑底上（點背景關閉）。 */}
       <KeyboardAvoidingView
         style={s.avoider}
         behavior={Platform.OS === "ios" ? "padding" : undefined}
         pointerEvents="box-none"
+        onAccessibilityEscape={onClose}
       >
         {/* 外層負責滑動，sheetStyle 放在內層：iPad 的置中寬度（width +
             alignSelf）要在一般排版的子元素上才會生效。 */}

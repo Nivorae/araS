@@ -28,12 +28,19 @@ interface TabDef {
   route: string;
   match: string;
   icon: LucideIcon;
+  /** VoiceOver 唸的名稱 —— 分頁只有圖示，沒有它就只會聽到「按鈕」。 */
+  label: string;
 }
 
 const TABS: TabDef[] = [
-  { route: "/(app)/(tabs)", match: "", icon: GalleryVerticalEnd },
-  { route: "/(app)/(tabs)/transactions", match: "transactions", icon: BarChart3 },
-  { route: "/(app)/(tabs)/retirement", match: "retirement", icon: PiggyBank },
+  { route: "/(app)/(tabs)", match: "", icon: GalleryVerticalEnd, label: "資產" },
+  {
+    route: "/(app)/(tabs)/transactions",
+    match: "transactions",
+    icon: BarChart3,
+    label: "投資損益",
+  },
+  { route: "/(app)/(tabs)/retirement", match: "retirement", icon: PiggyBank, label: "理財規劃" },
 ];
 
 // One animated value set per tab, plus its derived interpolations computed
@@ -120,9 +127,9 @@ export function TopGlassNav({ onAddPress }: TopGlassNavProps = {}) {
 
   return (
     <View style={[s.wrap, { top: insets.top + 22 }]} pointerEvents="box-none">
-      <View style={s.pill}>
+      <View style={s.pill} accessibilityRole="tablist">
         {/* Tab buttons */}
-        {TABS.map(({ route, match, icon: Icon }) => {
+        {TABS.map(({ route, match, icon: Icon, label }) => {
           const active = isActive(match);
           return (
             <Pressable
@@ -132,6 +139,9 @@ export function TopGlassNav({ onAddPress }: TopGlassNavProps = {}) {
               onPressOut={() => pressOut(route)}
               style={s.btn}
               hitSlop={4}
+              accessibilityRole="tab"
+              accessibilityLabel={label}
+              accessibilityState={{ selected: active }}
             >
               <Animated.View
                 style={[
@@ -158,15 +168,27 @@ export function TopGlassNav({ onAddPress }: TopGlassNavProps = {}) {
         })}
 
         {/* Settings (account, sign out, delete account) */}
-        <Pressable onPress={() => router.push("/settings")} style={s.btn} hitSlop={4}>
+        <Pressable
+          onPress={() => router.push("/settings")}
+          style={s.btn}
+          hitSlop={4}
+          accessibilityRole="button"
+          accessibilityLabel="設定"
+        >
           <Settings size={22} color={INACTIVE} strokeWidth={1.5} />
         </Pressable>
 
         {/* Divider */}
         <View style={s.divider} />
 
-        {/* Add */}
-        <Pressable onPress={onAddPress ?? (() => router.push("/entry/new"))} style={s.addBtn}>
+        {/* Add — the visible circle is 36pt; hitSlop takes the target past 44pt. */}
+        <Pressable
+          onPress={onAddPress ?? (() => router.push("/entry/new"))}
+          style={s.addBtn}
+          hitSlop={8}
+          accessibilityRole="button"
+          accessibilityLabel="新增"
+        >
           <View style={s.addInner}>
             <Plus size={18} color="#ffffff" strokeWidth={2.5} />
           </View>

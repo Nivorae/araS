@@ -184,9 +184,13 @@ export function FloatingCardsBackground() {
   const stageWidth = Math.min(width, isTablet ? 600 : 430);
   const cardSize = isTablet ? 172 : 136;
 
+  // Purely decorative: pointerEvents only blocks touches, VoiceOver would still
+  // read every fake balance ("投資 $82,500"…) before the real buttons.
   return (
     <View
       pointerEvents="none"
+      accessibilityElementsHidden
+      importantForAccessibility="no-hide-descendants"
       style={[styles.stage, { width: stageWidth, marginLeft: -stageWidth / 2 }]}
     >
       {CARDS.map((card, i) => (

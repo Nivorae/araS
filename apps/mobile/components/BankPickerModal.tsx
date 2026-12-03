@@ -51,13 +51,21 @@ export function BankPickerModal({ visible, onClose, onSelect, selectedCode }: Pr
   const cellSize = (contentWidth - GRID_PADDING * 2 - (cols - 1) * GRID_GAP) / cols;
 
   return (
-    <Modal visible={visible} animationType="slide" presentationStyle="pageSheet">
+    <Modal
+      visible={visible}
+      animationType="slide"
+      presentationStyle="pageSheet"
+      // pageSheet 往下滑會變成 onRequestClose，沒接的話面板只會彈回去。
+      onRequestClose={onClose}
+    >
       <SafeAreaView style={s.root}>
         <View style={s.header}>
           <TouchableOpacity
             onPress={onClose}
             style={s.closeBtn}
             hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+            accessibilityRole="button"
+            accessibilityLabel="關閉"
           >
             <ChevronLeft size={24} color="#1c1c1e" />
           </TouchableOpacity>
