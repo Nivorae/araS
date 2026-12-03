@@ -46,6 +46,16 @@ function serializeRecurrence(r: {
   };
 }
 
+const daysInMonth = (year: number, month: number) => new Date(year, month + 1, 0).getDate();
+
+// The given day of a month, clamped to that month's length: day 31 of
+// February is the 28th/29th, never 3 March. `month` may run past 11.
+function clampedDate(year: number, month: number, day: number): Date {
+  const first = new Date(year, month, 1);
+  first.setDate(Math.min(day, daysInMonth(first.getFullYear(), first.getMonth())));
+  return first;
+}
+
 function computeInitialNextRunAt(
   frequency: RecurrenceFreq,
   startDate: Date,
@@ -59,11 +69,10 @@ function computeInitialNextRunAt(
   switch (frequency) {
     case "MONTHLY": {
       const dom = dayOfMonth ?? 1;
-      const candidate = new Date(start.getFullYear(), start.getMonth(), dom);
-      if (candidate < start) candidate.setMonth(candidate.getMonth() + 1);
-      const lastDay = new Date(candidate.getFullYear(), candidate.getMonth() + 1, 0).getDate();
-      candidate.setDate(Math.min(dom, lastDay));
-      return candidate;
+      const candidate = clampedDate(start.getFullYear(), start.getMonth(), dom);
+      return candidate < start
+        ? clampedDate(start.getFullYear(), start.getMonth() + 1, dom)
+        : candidate;
     }
     case "WEEKLY": {
       const dow = dayOfWeek ?? 0;
@@ -81,10 +90,9 @@ function computeInitialNextRunAt(
     }
     case "YEARLY": {
       const m = (monthOfYear ?? 1) - 1;
-      const dom2 = dayOfMonth ?? 1;
-      const candidate = new Date(start.getFullYear(), m, dom2);
-      if (candidate < start) candidate.setFullYear(candidate.getFullYear() + 1);
-      return candidate;
+      const dom = dayOfMonth ?? 1;
+      const candidate = clampedDate(start.getFullYear(), m, dom);
+      return candidate < start ? clampedDate(start.getFullYear() + 1, m, dom) : candidate;
     }
   }
 }
@@ -97,29 +105,21 @@ export function computeNextRunAt(
 ): Date {
   const next = new Date(from);
   switch (frequency) {
-    case "MONTHLY": {
-      next.setMonth(next.getMonth() + 1);
-      if (dayOfMonth) {
-        const lastDay = new Date(next.getFullYear(), next.getMonth() + 1, 0).getDate();
-        next.setDate(Math.min(dayOfMonth, lastDay));
-      }
-      break;
-    }
+    case "MONTHLY":
+      // From the 1st, so the 31st can't overflow past the month after.
+      return clampedDate(from.getFullYear(), from.getMonth() + 1, dayOfMonth ?? from.getDate());
     case "WEEKLY":
       next.setDate(next.getDate() + 7);
       break;
     case "BIWEEKLY":
       next.setDate(next.getDate() + 14);
       break;
-    case "YEARLY": {
-      next.setFullYear(next.getFullYear() + 1);
-      if (monthOfYear && dayOfMonth) {
-        next.setMonth(monthOfYear - 1);
-        const lastDay = new Date(next.getFullYear(), monthOfYear, 0).getDate();
-        next.setDate(Math.min(dayOfMonth, lastDay));
-      }
-      break;
-    }
+    case "YEARLY":
+      return clampedDate(
+        from.getFullYear() + 1,
+        monthOfYear ? monthOfYear - 1 : from.getMonth(),
+        dayOfMonth ?? from.getDate()
+      );
   }
   return next;
 }
@@ -197,13 +197,6 @@ export class RecurrencesService {
     const existing = await prisma.recurrence.findFirst({ where: { id, userId } });
     if (!existing) return null;
 
-    const needsRecompute =
-      data.frequency !== undefined ||
-      data.dayOfMonth !== undefined ||
-      data.dayOfWeek !== undefined ||
-      data.monthOfYear !== undefined ||
-      data.startDate !== undefined;
-
     const freq = (data.frequency ?? existing.frequency) as RecurrenceFreq;
     const dom = data.dayOfMonth !== undefined ? data.dayOfMonth : existing.dayOfMonth;
     const dow = data.dayOfWeek !== undefined ? data.dayOfWeek : existing.dayOfWeek;
@@ -218,9 +211,23 @@ export class RecurrencesService {
       throw new RecurrenceBackdateError();
     }
 
-    const nextRunAt = needsRecompute
-      ? computeInitialNextRunAt(freq, startDate, dom, dow, moy)
-      : existing.nextRunAt;
+    // Edit forms re-send every field, so compare values, not presence.
+    const scheduleChanged =
+      freq !== existing.frequency ||
+      dom !== existing.dayOfMonth ||
+      dow !== existing.dayOfWeek ||
+      moy !== existing.monthOfYear ||
+      startDate.getTime() !== existing.startDate.getTime();
+
+    let nextRunAt: Date | undefined;
+    if (scheduleChanged) {
+      nextRunAt = computeInitialNextRunAt(freq, startDate, dom, dow, moy);
+      // Runs up to lastRunAt already exist as transactions; restarting before
+      // them would post every one of them again on the next process().
+      while (existing.lastRunAt && nextRunAt <= existing.lastRunAt) {
+        nextRunAt = computeNextRunAt(freq, nextRunAt, dom, moy);
+      }
+    }
 
     const row = await prisma.recurrence.update({
       where: { id },
@@ -235,7 +242,9 @@ export class RecurrencesService {
         ...(data.dayOfWeek !== undefined ? { dayOfWeek: data.dayOfWeek } : {}),
         ...(data.monthOfYear !== undefined ? { monthOfYear: data.monthOfYear } : {}),
         ...(data.startDate !== undefined ? { startDate } : {}),
-        nextRunAt,
+        // Left out when the schedule is unchanged, so an edit racing process()
+        // can't write back a stale nextRunAt.
+        ...(nextRunAt ? { nextRunAt } : {}),
       },
     });
     return serializeRecurrence(row);

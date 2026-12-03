@@ -31,6 +31,7 @@ import {
   RecurrenceLimitError,
   RecurrenceBackdateError,
   MAX_RECURRENCES_PER_USER,
+  computeNextRunAt,
 } from "../../services/recurrences.service";
 
 const USER_ID = "user_test123";
@@ -176,5 +177,99 @@ describe("RecurrencesService.update startDate window", () => {
       recurrencesService.update("rec_1", { startDate: "2024-01-01" }, USER_ID)
     ).rejects.toBeInstanceOf(RecurrenceBackdateError);
     expect(prisma.recurrence.update).not.toHaveBeenCalled();
+  });
+});
+
+const ymd = (d: Date) => `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
+
+describe("recurrence dates at month end", () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it("a monthly run on the 31st lands on every month's last day", () => {
+    const runs = [new Date(2026, 0, 31)];
+    for (let i = 0; i < 12; i++) {
+      runs.push(computeNextRunAt("MONTHLY", runs.at(-1)!, 31, null));
+    }
+    expect(runs.map(ymd)).toEqual([
+      "2026-1-31",
+      "2026-2-28",
+      "2026-3-31",
+      "2026-4-30",
+      "2026-5-31",
+      "2026-6-30",
+      "2026-7-31",
+      "2026-8-31",
+      "2026-9-30",
+      "2026-10-31",
+      "2026-11-30",
+      "2026-12-31",
+      "2027-1-31",
+    ]);
+  });
+
+  it("a yearly run on 29 February falls back to the 28th outside leap years", () => {
+    const first = computeNextRunAt("YEARLY", new Date(2024, 1, 29), 29, 2);
+    expect(ymd(first)).toBe("2025-2-28");
+    expect(ymd(computeNextRunAt("YEARLY", new Date(2027, 1, 28), 29, 2))).toBe("2028-2-29");
+  });
+
+  it("the first monthly run after 5 February on day 31 is 28 February", async () => {
+    vi.mocked(prisma.entry.findFirst).mockResolvedValue({ id: "entry_1" } as never);
+    vi.mocked(prisma.recurrence.count).mockResolvedValue(0);
+    vi.mocked(prisma.recurrence.create).mockResolvedValue(fakeRow as never);
+
+    await recurrencesService.create(
+      { ...createInput, dayOfMonth: 31, startDate: new Date(2026, 1, 5).toISOString() },
+      USER_ID
+    );
+
+    const { data } = vi.mocked(prisma.recurrence.create).mock.calls[0]![0] as {
+      data: { nextRunAt: Date };
+    };
+    expect(ymd(data.nextRunAt)).toBe("2026-2-28");
+  });
+});
+
+describe("RecurrencesService.update keeps past runs", () => {
+  const processed = {
+    ...fakeRow,
+    startDate: new Date(2026, 5, 1),
+    nextRunAt: new Date(2027, 0, 1),
+    lastRunAt: new Date(2026, 11, 1),
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 11, 3));
+    vi.mocked(prisma.recurrence.findFirst).mockResolvedValue(processed as never);
+    vi.mocked(prisma.recurrence.update).mockResolvedValue(processed as never);
+  });
+  afterEach(() => vi.useRealTimers());
+
+  const updateData = () =>
+    (vi.mocked(prisma.recurrence.update).mock.calls[0]![0] as { data: Record<string, unknown> })
+      .data;
+
+  it("an edit that re-sends the unchanged schedule leaves nextRunAt alone", async () => {
+    await recurrencesService.update(
+      "rec_1",
+      {
+        amount: 200,
+        frequency: "MONTHLY",
+        dayOfMonth: 1,
+        startDate: processed.startDate.toISOString(),
+      },
+      USER_ID
+    );
+
+    expect(updateData()).not.toHaveProperty("nextRunAt");
+    expect(updateData()).toMatchObject({ amount: 200 });
+  });
+
+  it("a changed schedule restarts after the last run, not at startDate", async () => {
+    await recurrencesService.update("rec_1", { dayOfMonth: 15 }, USER_ID);
+
+    expect(ymd(updateData().nextRunAt as Date)).toBe("2026-12-15");
   });
 });
