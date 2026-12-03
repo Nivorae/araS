@@ -346,23 +346,17 @@ export function AccountFormPage({
   const finalName = isLoan
     ? loanValues.loanName.trim() || subCategoryName
     : name.trim() || selectedStock?.name || subCategoryName;
+  // The signed amount typed in: the whole balance for a new entry, the change
+  // for an added record.
+  const enteredAmount = useMemo(() => {
+    const typedBalance = parseFloat(balance) || 0;
+    return isInvestment ? computedValue : isExpenseRecord ? -typedBalance : typedBalance;
+  }, [balance, isInvestment, computedValue, isExpenseRecord]);
   const finalValue = useMemo(() => {
     if (isLoan) return parseFloat(loanValues.totalAmount) || 0;
     if (editBasicInfoOnly) return null;
-    const typedBalance = parseFloat(balance) || 0;
-    const entered = isInvestment ? computedValue : isExpenseRecord ? -typedBalance : typedBalance;
-    return addRecord ? baseValue + entered : entered;
-  }, [
-    isLoan,
-    loanValues.totalAmount,
-    editBasicInfoOnly,
-    balance,
-    isInvestment,
-    computedValue,
-    isExpenseRecord,
-    addRecord,
-    baseValue,
-  ]);
+    return addRecord ? baseValue + enteredAmount : enteredAmount;
+  }, [isLoan, loanValues.totalAmount, editBasicInfoOnly, enteredAmount, addRecord, baseValue]);
   const finalDate = isLoan ? loanValues.startDate : date;
 
   // ── Handlers ─────────────────────────────────────────────────────────────────
@@ -497,7 +491,6 @@ export function AccountFormPage({
           ...(isBankCard && selectedBank ? { bankCode: selectedBank.code } : {}),
         });
       } else {
-        const value = finalValue!;
         // In amount mode `units` is derived from cost ÷ price so the share count
         // (and P&L) stays right.
         const unitsParsed = hasStockPicker ? derivedUnits || undefined : undefined;
@@ -507,7 +500,6 @@ export function AccountFormPage({
           name: finalName,
           topCategory,
           subCategory: subCategoryName,
-          value,
           includeInChart,
           note: note.trim() || undefined,
           ...(hasStockPicker && selectedStock ? { stockCode: selectedStock.code } : {}),
@@ -516,10 +508,15 @@ export function AccountFormPage({
           ...(isBankCard && selectedBank ? { bankCode: selectedBank.code } : {}),
         };
         if (isEdit && entry) {
-          // Back-date the appended record when adding to an existing entry.
-          await updateEntry(entry.id, { ...payload, ...(addRecord ? { createdAt: date } : {}) });
+          // An added record sends the change, back-dated to the chosen day. A new
+          // total from this screen's cached balance would overwrite anything
+          // recorded on another device since the list was loaded.
+          await updateEntry(entry.id, {
+            ...payload,
+            ...(addRecord ? { delta: enteredAmount, createdAt: date } : { value: finalValue! }),
+          });
         } else {
-          await addEntry({ ...payload, createdAt: date });
+          await addEntry({ ...payload, value: finalValue!, createdAt: date });
         }
       }
       onSaved();

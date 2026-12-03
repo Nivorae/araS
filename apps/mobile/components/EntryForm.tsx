@@ -401,23 +401,17 @@ export function EntryForm({
   const finalName = isLoan
     ? loanValues.loanName.trim() || subCategory
     : name.trim() || selectedStock?.name || subCategory;
+  // The signed amount typed in: the whole balance for a new entry, the change
+  // for an added record.
+  const enteredAmount = useMemo(() => {
+    const typedBalance = parseFloat(balance) || 0;
+    return isInvestment ? computedValue : isDecreaseRecord ? -typedBalance : typedBalance;
+  }, [balance, isInvestment, computedValue, isDecreaseRecord]);
   const finalValue = useMemo(() => {
     if (isLoan) return parseFloat(loanValues.totalAmount) || 0;
     if (editBasicInfoOnly) return null;
-    const typedBalance = parseFloat(balance) || 0;
-    const entered = isInvestment ? computedValue : isDecreaseRecord ? -typedBalance : typedBalance;
-    return addRecord ? baseValue + entered : entered;
-  }, [
-    isLoan,
-    loanValues.totalAmount,
-    editBasicInfoOnly,
-    balance,
-    isInvestment,
-    computedValue,
-    isDecreaseRecord,
-    addRecord,
-    baseValue,
-  ]);
+    return addRecord ? baseValue + enteredAmount : enteredAmount;
+  }, [isLoan, loanValues.totalAmount, editBasicInfoOnly, enteredAmount, addRecord, baseValue]);
   const finalDate = isLoan ? loanValues.startDate : date;
 
   // 已存在的項目：「納入圖表」切換即存，不必再按儲存 —— 使用者直覺把它當成設定
@@ -519,15 +513,16 @@ export function EntryForm({
             name: finalName,
             topCategory,
             subCategory,
-            value,
             includeInChart,
             note: note.trim() || undefined,
             ...(hasStockPicker && selectedStock ? { stockCode: selectedStock.code } : {}),
             ...(unitsParsed != null ? { units: unitsParsed } : {}),
             ...(pricePerShareParsed != null ? { pricePerShare: pricePerShareParsed } : {}),
             ...(isBankCard && selectedBank ? { bankCode: selectedBank.code } : {}),
-            // Back-date the appended record when adding to an existing holding.
-            ...(addRecord ? { createdAt: date } : {}),
+            // An added record sends the change, back-dated to the chosen day. A
+            // new total from this screen's cached balance would overwrite
+            // anything recorded on another device (the web) since the last load.
+            ...(addRecord ? { delta: enteredAmount, createdAt: date } : { value }),
           });
         } else {
           await addEntry({

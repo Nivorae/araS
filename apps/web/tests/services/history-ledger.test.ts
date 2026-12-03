@@ -166,6 +166,41 @@ describe("entry history stays consistent", () => {
     expect(fake.value(bank)).toBe(1000);
   });
 
+  it("an added record's delta lands on the balance held now, not a stale screen's", async () => {
+    const bank = seedAccount("流動資金", [["2026-11-01", 10000]]);
+    // The web records +2000; the phone, still showing 10000, then adds 1000.
+    // As a new total (11000) the phone's write would have erased the web's.
+    await entriesService.update(bank, { delta: 2000, createdAt: "2026-11-10" }, USER);
+    await entriesService.update(bank, { delta: 1000, createdAt: "2026-11-20" }, USER);
+
+    expect(fake.value(bank)).toBe(13000);
+    expect(fake.ledger(bank)).toEqual([
+      [10000, 10000],
+      [2000, 12000],
+      [1000, 13000],
+    ]);
+  });
+
+  it("refuses a record that would take a balance below 0, and writes nothing", async () => {
+    const bank = seedAccount("流動資金", [["2026-11-01", 500]]);
+    const card = seedAccount("負債", [["2026-11-01", 300]]);
+
+    await expect(entriesService.update(bank, { delta: -600 }, USER)).rejects.toThrow(
+      new InsufficientBalanceError("支出金額超過目前餘額")
+    );
+    await expect(entriesService.update(card, { delta: -301 }, USER)).rejects.toThrow(
+      new InsufficientBalanceError("還款金額超過目前負債")
+    );
+    expect(fake.ledger(bank)).toEqual([[500, 500]]);
+    expect(fake.ledger(card)).toEqual([[300, 300]]);
+  });
+
+  it("lets a repayment clear a debt exactly", async () => {
+    const card = seedAccount("負債", [["2026-11-01", 300]]);
+    await entriesService.update(card, { delta: -300 }, USER);
+    expect(fake.value(card)).toBe(0);
+  });
+
   it("creates the legacy 初始建立 row only once", async () => {
     const legacy = fake.seedEntry({
       userId: USER,

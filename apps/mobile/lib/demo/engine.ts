@@ -304,14 +304,25 @@ export class DemoEngine {
 
   updateEntry(id: string, data: UpdateEntry): Entry {
     const entry = this.requireEntry(id);
-    // createdAt 不是改 Entry 的欄位，它是新增那筆歷史的日期（補登用）；value 是新的餘額，
-    // 靠新增的那筆歷史走到。
-    const { units, pricePerShare, createdAt, value, ...fields } = data;
+    // createdAt 不是改 Entry 的欄位，它是新增那筆歷史的日期（補登用）；delta 是那筆的變動，
+    // value（舊版 App）則是它要走到的新餘額。
+    const { units, pricePerShare, createdAt, value, delta, ...fields } = data;
+    const change = delta ?? (value !== undefined ? value - entry.value : undefined);
+    // 餘額不能被一筆紀錄扣到負的（後端同）。
+    if (change !== undefined && entry.value + change < 0) {
+      throw new DemoError(
+        "INSUFFICIENT_BALANCE",
+        LIABILITY_TOP_CATEGORIES.includes(entry.topCategory)
+          ? "還款金額超過目前負債"
+          : "支出金額超過目前餘額",
+        400
+      );
+    }
     Object.assign(entry, defined(fields));
     entry.updatedAt = this.stamp();
-    if (value !== undefined) {
+    if (change !== undefined) {
       this.postHistory(entry, {
-        delta: value - entry.value,
+        delta: change,
         units: units ?? null,
         pricePerShare: pricePerShare ?? null,
         note: data.note ?? null,

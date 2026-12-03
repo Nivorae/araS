@@ -324,9 +324,17 @@ export const useFinanceStore = create<FinanceState>()((set, get) => ({
 
   updateEntry: async (id, data) => {
     if (get().isGuest) {
+      // `delta` (an added record) moves the balance; it isn't an Entry field.
+      const { delta, ...fields } = data;
       set((s) => ({
         entries: s.entries.map((e) =>
-          e.id === id ? ({ ...e, ...data } as (typeof s.entries)[0]) : e
+          e.id === id
+            ? ({
+                ...e,
+                ...fields,
+                ...(delta !== undefined ? { value: e.value + delta } : {}),
+              } as (typeof s.entries)[0])
+            : e
         ),
       }));
       return;

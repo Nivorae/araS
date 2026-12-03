@@ -74,4 +74,10 @@ describe("numeric and date bounds on write schemas", () => {
     expect(UpdateLoanSchema.safeParse({ balance: 0 }).success).toBe(true);
     expect(UpdateLoanSchema.safeParse({ balance: -1 }).success).toBe(false);
   });
+
+  it("takes an add-record as a signed change or a new total, never both", () => {
+    expect(UpdateEntrySchema.safeParse({ delta: -500 }).success).toBe(true);
+    expect(UpdateEntrySchema.safeParse({ delta: Infinity }).success).toBe(false);
+    expect(UpdateEntrySchema.safeParse({ value: 1000, delta: 500 }).success).toBe(false);
+  });
 });

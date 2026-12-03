@@ -147,6 +147,17 @@ describe("finance store (web parity)", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it("a guest's added record moves the balance by its delta", async () => {
+    const s = await store();
+    s.setState({ isGuest: true });
+
+    await s.getState().updateEntry("e1", { delta: -300, note: "賣出" });
+
+    expect(s.getState().entries[0]).toMatchObject({ value: 700, note: "賣出" });
+    expect(s.getState().entries[0]).not.toHaveProperty("delta");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("signing in after browsing as a guest drops the guest chart cache", async () => {
     const s = await store();
     s.setState({ isGuest: true, netWorthHistory: { "1y": [] }, lastFetchedAt: Date.now() });

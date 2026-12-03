@@ -272,9 +272,9 @@ export class EntriesService {
 
   async update(id: string, data: UpdateEntry, userId: string) {
     // `createdAt` is not an entry-column edit here — it dates the appended
-    // history line (e.g. back-dating an added record). `value` is the new
-    // balance, which the ledger reaches by appending that line.
-    const { units, pricePerShare, createdAt, value, ...updateData } = data;
+    // history line (e.g. back-dating an added record). `delta` is that line's
+    // change; `value` (older app builds) is the new balance it should reach.
+    const { units, pricePerShare, createdAt, value, delta, ...updateData } = data;
     const cleaned = Object.fromEntries(
       Object.entries(updateData).filter(([, v]) => v !== undefined)
     ) as Parameters<typeof prisma.entry.update>[0]["data"];
@@ -286,12 +286,27 @@ export class EntriesService {
       const existing = await tx.entry.findFirst({ where: { id, userId } });
       if (!existing) return null;
 
+      // A `delta` lands on the balance held now, so a record added from a stale
+      // screen still adds what the user typed; a `value` would replace whatever
+      // another device recorded in the meantime.
+      const change =
+        delta !== undefined
+          ? new Prisma.Decimal(delta)
+          : value !== undefined
+            ? new Prisma.Decimal(value).minus(existing.value)
+            : undefined;
+      if (change?.plus(existing.value).isNegative()) {
+        throw new InsufficientBalanceError(
+          LIABILITY_SET.has(existing.topCategory) ? "還款金額超過目前負債" : "支出金額超過目前餘額"
+        );
+      }
+
       if (Object.keys(cleaned).length > 0) {
         await tx.entry.update({ where: { id }, data: cleaned });
       }
-      if (value !== undefined) {
+      if (change !== undefined) {
         await postHistory(tx, id, {
-          delta: new Prisma.Decimal(value).minus(existing.value),
+          delta: change,
           units: units ?? null,
           pricePerShare: pricePerShare ?? null,
           note: data.note ?? null,

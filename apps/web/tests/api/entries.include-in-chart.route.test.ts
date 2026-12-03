@@ -77,6 +77,18 @@ describe("PUT /api/entries/[id]", () => {
     expect(fake.value(id)).toBe(1000);
   });
 
+  it("answers an overdrawing record with 400 and its reason, not a 500", async () => {
+    const res = await put(id, { delta: -1500 });
+    const json = await res.json();
+
+    expect(res.status).toBe(400);
+    expect(json.error).toMatchObject({
+      code: "INSUFFICIENT_BALANCE",
+      message: "支出金額超過目前餘額",
+    });
+    expect(fake.value(id)).toBe(1000);
+  });
+
   it("returns 404 for another user's entry", async () => {
     vi.mocked(auth).mockResolvedValue({ userId: "user_2" } as never);
 

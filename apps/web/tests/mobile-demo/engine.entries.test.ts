@@ -91,6 +91,34 @@ describe("DemoEngine entries", () => {
     expect(engine.entryHistory(SEED_IDS.cash)[0]).toMatchObject({ delta: -35000, balance: 0 });
   });
 
+  it("applies an added record's delta to the balance it holds", () => {
+    const updated = engine.updateEntry(SEED_IDS.cash, { delta: -5000, note: "繳費" });
+    expect(updated.value).toBe(30000);
+    expect(updated).not.toHaveProperty("delta");
+    expect(engine.entryHistory(SEED_IDS.cash)[0]).toMatchObject({
+      delta: -5000,
+      balance: 30000,
+      note: "繳費",
+    });
+  });
+
+  it("refuses a record that would take a balance below 0, like the server", () => {
+    const spend = expectDemoError(
+      () => engine.updateEntry(SEED_IDS.cash, { delta: -35001 }),
+      400,
+      "INSUFFICIENT_BALANCE"
+    );
+    expect(spend.message).toBe("支出金額超過目前餘額");
+    const repay = expectDemoError(
+      () => engine.updateEntry(SEED_IDS.card, { delta: -28001 }),
+      400,
+      "INSUFFICIENT_BALANCE"
+    );
+    expect(repay.message).toBe("還款金額超過目前負債");
+    expect(valueOf(SEED_IDS.cash)).toBe(35000);
+    expect(valueOf(SEED_IDS.card)).toBe(28000);
+  });
+
   it("places a back-dated value update in order and keeps the newest balance equal to the value", () => {
     const updated = engine.updateEntry(SEED_IDS.cash, { value: 40000, createdAt: "2026-08-01" });
     expect(updated.value).toBe(40000);

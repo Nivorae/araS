@@ -162,11 +162,21 @@ export const CreateEntrySchema = z.object({
 });
 export type CreateEntry = z.infer<typeof CreateEntrySchema>;
 
-export const UpdateEntrySchema = CreateEntrySchema.partial().extend({
-  // A balance can legitimately reach 0 — an emptied wallet, a sold-out holding,
-  // a paid-off card. Only creating an entry needs a positive amount.
-  value: amount().nonnegative("金額不能為負數").optional(),
-});
+export const UpdateEntrySchema = CreateEntrySchema.partial()
+  .extend({
+    // A balance can legitimately reach 0 — an emptied wallet, a sold-out holding,
+    // a paid-off card. Only creating an entry needs a positive amount.
+    value: amount().nonnegative("金額不能為負數").optional(),
+    // Add-record: the change to apply to the balance the server holds. A new
+    // total (`value`) is computed from the client's cached balance, and when
+    // another device recorded something since, it silently overwrites that.
+    // `value` stays accepted for app builds that predate `delta`.
+    delta: amount().optional(),
+  })
+  .refine((d) => d.value === undefined || d.delta === undefined, {
+    message: "不能同時指定金額與變動金額",
+    path: ["delta"],
+  });
 export type UpdateEntry = z.infer<typeof UpdateEntrySchema>;
 
 // Transfer — moves a balance between two entries (流動資金/負債/應收款 only),

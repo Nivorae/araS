@@ -90,7 +90,9 @@ describe("AccountFormPage — mobile EntryForm modes", () => {
     expect(screen.getByTestId("entry-preview")).toHaveTextContent("$2,000");
     fireEvent.click(screen.getByRole("button", { name: "新增" }));
     await waitFor(() => expect(onSaved).toHaveBeenCalled());
-    expect(updateEntry).toHaveBeenCalledWith("c1", expect.objectContaining({ value: 2000 }));
+    // The change, not a new total from the cached 3000 — see the next test.
+    expect(updateEntry).toHaveBeenCalledWith("c1", expect.objectContaining({ delta: -1000 }));
+    expect(updateEntry.mock.lastCall![1]).not.toHaveProperty("value");
   });
 
   it("editing a loan shows the current balance and sends it only when changed", async () => {
@@ -138,7 +140,7 @@ describe("AccountFormPage — mobile EntryForm modes", () => {
   });
   afterEach(() => vi.unstubAllGlobals());
 
-  it("add-record 支出 subtracts from the balance and back-dates the record", async () => {
+  it("add-record 支出 sends the change, back-dated, and previews the new balance", async () => {
     const { onSaved } = renderForm({ entry: cash, addRecord: true });
     expect(screen.getByText("新增記錄")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("tab", { name: "支出" }));
@@ -146,13 +148,16 @@ describe("AccountFormPage — mobile EntryForm modes", () => {
     expect(screen.getByTestId("entry-preview")).toHaveTextContent("$700");
     fireEvent.click(screen.getByRole("button", { name: "新增" }));
     await waitFor(() => expect(onSaved).toHaveBeenCalled());
+    // A total (700) computed from this screen's cached 1000 would erase anything
+    // another device recorded since; the server applies the change to what it holds.
     expect(updateEntry).toHaveBeenCalledWith(
       "e1",
       expect.objectContaining({
-        value: 700,
+        delta: -300,
         createdAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
       })
     );
+    expect(updateEntry.mock.lastCall![1]).not.toHaveProperty("value");
     expect(addEntry).not.toHaveBeenCalled();
   });
 
@@ -229,7 +234,7 @@ describe("AccountFormPage — mobile EntryForm modes", () => {
     await waitFor(() => expect(onSaved).toHaveBeenCalled());
     expect(updateEntry).toHaveBeenCalledWith(
       "e1",
-      expect.objectContaining({ value: 3500, units: 25, pricePerShare: 100, stockCode: "0050" })
+      expect.objectContaining({ delta: 2500, units: 25, pricePerShare: 100, stockCode: "0050" })
     );
   });
 });

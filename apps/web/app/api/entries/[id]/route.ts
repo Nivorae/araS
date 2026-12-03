@@ -1,7 +1,7 @@
 import { NextRequest } from "next/server";
 import { auth } from "@clerk/nextjs/server";
 import { UpdateEntrySchema } from "@repo/shared";
-import { entriesService } from "@/services/entries.service";
+import { entriesService, InsufficientBalanceError } from "@/services/entries.service";
 import { ok, err, handleError } from "@/lib/api-response";
 import { logSecurityEvent } from "@/lib/security-log";
 
@@ -24,6 +24,11 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
     if (!entry) return err("NOT_FOUND", "Entry not found", 404);
     return ok(entry);
   } catch (e) {
+    // A record that would take the balance below 0 (repaying more than is owed,
+    // spending more than the account holds) — the user's input, not a crash.
+    if (e instanceof InsufficientBalanceError) {
+      return err("INSUFFICIENT_BALANCE", e.message, 400);
+    }
     return handleError(e);
   }
 }
