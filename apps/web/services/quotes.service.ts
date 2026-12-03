@@ -125,8 +125,13 @@ export class QuotesService {
     if (!apiKey) return null;
 
     try {
-      const url = `https://finnhub.io/api/v1/quote?symbol=${encodeURIComponent(symbol)}&token=${apiKey}`;
-      const response = await fetchWithRetry(url, { next: { revalidate: QUOTE_CACHE_SECONDS } });
+      // The key goes in a header, not the query string, so it stays out of
+      // fetch logs, Sentry breadcrumbs and Data Cache keys.
+      const url = `https://finnhub.io/api/v1/quote?symbol=${encodeURIComponent(symbol)}`;
+      const response = await fetchWithRetry(url, {
+        headers: { "X-Finnhub-Token": apiKey },
+        next: { revalidate: QUOTE_CACHE_SECONDS },
+      });
       if (!response.ok) return null;
 
       const data = (await response.json()) as { c?: number };

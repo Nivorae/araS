@@ -59,7 +59,10 @@ const nextConfig = {
         ],
       },
       {
-        source: "/api/(loans|transactions|entries|portfolio|recurrences)/:path*",
+        // Every route that returns one user's data. Public market-data proxies
+        // set their own caching.
+        source:
+          "/api/(loans|transactions|entries|portfolio|recurrences|dividends|insurances|entitlements|account)/:path*",
         headers: [
           { key: "Cache-Control", value: "private, no-store, max-age=0" },
           { key: "Vary", value: "Cookie, Authorization" },

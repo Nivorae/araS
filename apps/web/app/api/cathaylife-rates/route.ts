@@ -57,7 +57,9 @@ export async function GET() {
 
     // Fallback: if current month not published yet, try previous month
     if (usdCurrent.length === 0) {
-      const prevMonth = String(now.getMonth()) || "12";
+      // getMonth() is 0 in January, and "0" is truthy — so this used to look
+      // for month "0" and return nothing every January.
+      const prevMonth = now.getMonth() === 0 ? "12" : String(now.getMonth());
       const prevYear = now.getMonth() === 0 ? String(now.getFullYear() - 1912) : rocYear;
       usdCurrent = all.filter(
         (d) =>

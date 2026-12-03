@@ -71,8 +71,10 @@ describe("QuotesService.fetchQuote", () => {
     const quote = await new QuotesService().fetchQuote("AAPL");
 
     expect(quote).toEqual({ symbol: "AAPL", price: 250, currency: "USD" });
-    const [finnhubUrl] = fetchMock.mock.calls[2] as [string];
+    const [finnhubUrl, init] = fetchMock.mock.calls[2] as [string, RequestInit];
     expect(finnhubUrl).toContain("finnhub.io");
+    expect(finnhubUrl).not.toContain("test-key");
+    expect(init.headers).toMatchObject({ "X-Finnhub-Token": "test-key" });
   });
 
   it("falls back to CoinGecko for a crypto symbol when Yahoo fails", async () => {
