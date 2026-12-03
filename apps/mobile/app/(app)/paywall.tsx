@@ -11,6 +11,7 @@ import {
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useLocalSearchParams, useRouter } from "expo-router";
+import { StatusBar } from "expo-status-bar";
 import { useAuth } from "@clerk/clerk-expo";
 import { Check, X } from "lucide-react-native";
 import Purchases, { PURCHASES_ERROR_CODE, type PurchasesPackage } from "react-native-purchases";
@@ -74,6 +75,28 @@ const SUPPORT_URL = "https://ara-s-web.vercel.app/support";
 const RENEWAL_DISCLOSURE =
   "訂閱會自動續訂，除非在當期結束前至少 24 小時關閉自動續訂。續訂費用將於當期結束前 24 小時內向你的 Apple ID 收取。你可隨時於 App Store 帳戶設定管理或取消訂閱。";
 
+// 購買後重讀權限的間隔：0、1、3、7、15、30 秒各讀一次。
+const ACTIVATION_RETRY_DELAYS_MS = [1_000, 2_000, 4_000, 8_000, 15_000] as const;
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/**
+ * 購買完成後，等後端把這筆訂閱記上去。
+ *
+ * 後端只從 Apple 的 App Store Server Notification 得知購買，那則通知（加上
+ * webhook 冷啟動）常常比 StoreKit 的完成畫面晚一點到：只讀一次權限很容易讀到
+ * 「還不是 Premium」，使用者付了錢卻每個功能都還擋著、購買鈕也還在。所以退避
+ * 重讀約 30 秒；refresh() 失敗時回 false，等同「還沒開通」，照樣繼續讀。
+ */
+async function waitForPremium(refresh: () => Promise<boolean>): Promise<boolean> {
+  if (await refresh()) return true;
+  for (const ms of ACTIVATION_RETRY_DELAYS_MS) {
+    await sleep(ms);
+    if (await refresh()) return true;
+  }
+  return false;
+}
+
 export default function PaywallScreen() {
   const { isTablet, contentWidth } = useResponsive();
   const router = useRouter();
@@ -83,8 +106,12 @@ export default function PaywallScreen() {
   const { isPremium, refresh } = useIsPremium();
   const [packages, setPackages] = useState<PurchasesPackage[]>([]);
   const [loading, setLoading] = useState(true);
+  // 方案「載入失敗」（多半是網路）和「真的沒有上架的方案」要分開說：前者可以重試。
+  const [offeringsError, setOfferingsError] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [purchasing, setPurchasing] = useState(false);
+  // 付款已完成、正在等後端開通權限（見 waitForPremium）。
+  const [activating, setActivating] = useState(false);
   const [restoring, setRestoring] = useState(false);
 
   // RevenueCat's native module doesn't exist in Expo Go, so no real offerings
@@ -115,16 +142,25 @@ export default function PaywallScreen() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  useEffect(() => {
+  const loadOfferings = useCallback(() => {
     if (!isPurchasesConfigured()) {
       setLoading(false);
       return;
     }
+    setLoading(true);
+    setOfferingsError(false);
     Purchases.getOfferings()
       .then((offerings) => setPackages(offerings.current?.availablePackages ?? []))
-      .catch(() => setPackages([]))
+      .catch(() => {
+        setPackages([]);
+        setOfferingsError(true);
+      })
       .finally(() => setLoading(false));
   }, []);
+
+  useEffect(() => {
+    loadOfferings();
+  }, [loadOfferings]);
 
   // Real offerings when RevenueCat provides them; otherwise the preview plans,
   // but only when genuinely unconfigured — never placeholder prices in a
@@ -179,15 +215,30 @@ export default function PaywallScreen() {
       track(ANALYTICS_EVENTS.SUBSCRIBE_SUCCESS, { plan, is_trial: isTrial });
       // The backend learns of the purchase via Apple's server notification, so
       // re-read entitlement status now rather than waiting for the next app
-      // launch — otherwise the just-upgraded user still reads as free.
-      await refresh();
-      Alert.alert("完成", "感謝訂閱！");
+      // launch — otherwise the just-upgraded user still reads as free. The
+      // notification often lands a moment after StoreKit's sheet closes, hence
+      // the polling; only claim success once the backend agrees.
+      setActivating(true);
+      if (await waitForPremium(refresh)) {
+        Alert.alert("完成", "感謝訂閱！");
+      } else {
+        // 錢已經付了，只是後端還沒收到 Apple 的通知：不能說「完成」，也不是失敗。
+        // 之後回到 App 時 PremiumProvider 會再讀一次。
+        Alert.alert("感謝訂閱", "購買完成，權限開通可能需要幾分鐘");
+      }
     } catch (e) {
       const err = e as { code?: PURCHASES_ERROR_CODE; message?: string };
-      if (err.code !== PURCHASES_ERROR_CODE.PURCHASE_CANCELLED_ERROR) {
+      if (err.code === PURCHASES_ERROR_CODE.PURCHASE_CANCELLED_ERROR) {
+        // 使用者自己取消，不用說什麼。
+      } else if (err.code === PURCHASES_ERROR_CODE.PAYMENT_PENDING_ERROR) {
+        // 「詢問購買」（家人共享的孩子帳號）或需要額外確認的付款：還沒失敗，
+        // 核准後 Apple 會通知後端，下次回到 App 時（PremiumProvider）就會讀到。
+        Alert.alert("購買處理中", "等待核准，核准後會自動開通");
+      } else {
         Alert.alert("購買失敗", err.message ?? "請稍後再試");
       }
     } finally {
+      setActivating(false);
       setPurchasing(false);
     }
   }, [previewMode, packages, selectedId, refresh, confirmPurchasesUser]);
@@ -234,13 +285,21 @@ export default function PaywallScreen() {
 
   return (
     <View style={s.root}>
+      {/* 深色底：狀態列白字。離開付費牆（卸載）就回到 root 的黑字。 */}
+      <StatusBar style="light" />
       <FloatingCardsBackground />
       <View style={s.overlay} pointerEvents="none" />
 
       <SafeAreaView edges={["top", "bottom"]} style={s.safe}>
         {/* Top hero — just the title/subtitle, floating over the background. */}
         <View style={s.top}>
-          <Pressable onPress={() => router.back()} hitSlop={8} style={s.closeBtn}>
+          <Pressable
+            onPress={() => router.back()}
+            hitSlop={8}
+            style={s.closeBtn}
+            accessibilityRole="button"
+            accessibilityLabel="關閉"
+          >
             <X size={18} color="#ffffff" />
           </Pressable>
           <View style={s.hero}>
@@ -311,6 +370,19 @@ export default function PaywallScreen() {
                   <Text style={s.previewNote}>預覽模式：實際方案與價格以正式版為準</Text>
                 ) : null}
               </>
+            ) : offeringsError ? (
+              // 連不上商店不等於方案沒上架 —— 說「敬請期待」會讓人直接放棄。
+              <View style={s.messageCard}>
+                <Text style={s.messageText}>無法載入方案</Text>
+                <Pressable
+                  onPress={loadOfferings}
+                  hitSlop={8}
+                  accessibilityRole="button"
+                  style={({ pressed }) => [s.retryBtn, { opacity: pressed ? 0.7 : 1 }]}
+                >
+                  <Text style={s.retryText}>重試</Text>
+                </Pressable>
+              </View>
             ) : (
               <View style={s.messageCard}>
                 <Text style={s.messageText}>
@@ -330,7 +402,12 @@ export default function PaywallScreen() {
                   { opacity: purchasing || !selectedId ? 0.6 : pressed ? 0.85 : 1 },
                 ]}
               >
-                {purchasing ? (
+                {activating ? (
+                  <View style={s.ctaBusy}>
+                    <ActivityIndicator size="small" color="#1c1c1e" />
+                    <Text style={s.ctaText}>開通中…</Text>
+                  </View>
+                ) : purchasing ? (
                   <ActivityIndicator size="small" color="#1c1c1e" />
                 ) : (
                   <Text style={s.ctaText}>取得完整權限</Text>
@@ -554,6 +631,17 @@ const s = StyleSheet.create({
     justifyContent: "center",
   },
   ctaText: { fontSize: 16, fontWeight: "700", color: "#1c1c1e" },
+  ctaBusy: { flexDirection: "row", alignItems: "center", gap: 8 },
+
+  retryBtn: {
+    marginTop: 4,
+    paddingVertical: 8,
+    paddingHorizontal: 20,
+    borderRadius: 100,
+    borderWidth: 1,
+    borderColor: "rgba(255,255,255,0.35)",
+  },
+  retryText: { fontSize: 14, fontWeight: "600", color: "#ffffff" },
 
   demoBtn: {
     alignItems: "center",

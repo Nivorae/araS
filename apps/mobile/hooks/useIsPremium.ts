@@ -8,6 +8,7 @@ import {
   type ReactNode,
 } from "react";
 import { createElement } from "react";
+import { AppState } from "react-native";
 import { useApi } from "@/lib/api";
 import { isDemoActive, useDemoStore } from "@/store/demoStore";
 
@@ -35,10 +36,10 @@ const PremiumContext = createContext<PremiumState | null>(null);
 // authoritative server-side enforcement.
 //
 // Mounted once at the authenticated layout (app/(app)/_layout.tsx), so the
-// entitlement is fetched a single time when the app is entered — before any
-// tab or the entry flow — and then cached in this provider for the whole
-// session. Screens read the ready value via useIsPremium() without each one
-// re-confirming on its own mount.
+// entitlement is fetched when the app is entered — before any tab or the entry
+// flow — and then cached in this provider, re-read only on explicit refresh()
+// and when the app returns from the background. Screens read the ready value
+// via useIsPremium() without each one re-confirming on its own mount.
 export function PremiumProvider({ children }: { children: ReactNode }) {
   const api = useApi();
   const [isPremium, setIsPremium] = useState(false);
@@ -67,6 +68,25 @@ export function PremiumProvider({ children }: { children: ReactNode }) {
   // exactly once for the lifetime of the authenticated session.
   useEffect(() => {
     void refresh();
+  }, [refresh]);
+
+  // Re-read when the app comes back from the background: Apple's server
+  // notification for a purchase can land after the paywall stopped polling, and
+  // an Ask to Buy approval arrives whenever the parent gets to it. Without this
+  // the user stays "free" until a cold start. Only after a real background —
+  // the Face ID sheet or Control Center also bounce through `inactive`, and
+  // those shouldn't each cost a request.
+  useEffect(() => {
+    let wasBackgrounded = false;
+    const sub = AppState.addEventListener("change", (next) => {
+      if (next === "background") {
+        wasBackgrounded = true;
+      } else if (next === "active" && wasBackgrounded) {
+        wasBackgrounded = false;
+        void refresh();
+      }
+    });
+    return () => sub.remove();
   }, [refresh]);
 
   // Memoized because this provider wraps the whole authenticated Stack: a fresh
