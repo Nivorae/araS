@@ -87,11 +87,6 @@ export const CreateLoanSchema = z
   });
 export type CreateLoan = z.infer<typeof CreateLoanSchema>;
 
-export const UpdateLoanRateSchema = z.object({
-  annualInterestRate: z.number().min(0).max(100),
-});
-export type UpdateLoanRate = z.infer<typeof UpdateLoanRateSchema>;
-
 export const UpdateLoanSchema = z.object({
   loanName: z.string().min(1).max(MAX_NAME_LENGTH).optional(),
   // The loan's current outstanding balance. Clients send it only when the

@@ -1,7 +1,6 @@
 import { prisma } from "@/lib/prisma";
 import { d } from "@/lib/serialize";
-import type { CreateLoan, UpdateLoan, UpdateLoanRate } from "@repo/shared";
-import { calculateLoanStatus } from "@repo/shared";
+import type { CreateLoan, UpdateLoan } from "@repo/shared";
 import { assertCanCreateEntry } from "@/services/entries.service";
 import { entitlementsService } from "@/services/entitlements.service";
 import { lockEntries, postHistory } from "@/services/history-ledger";
@@ -169,74 +168,6 @@ export class LoansService {
       const { entry, ...loanRest } = after;
       return { ...serializeLoan(loanRest), entry: serializeEntry(entry) };
     });
-  }
-
-  async updateRate(id: string, data: UpdateLoanRate, userId: string) {
-    const existing = await prisma.loan.findFirst({
-      where: { id, entry: { userId } },
-    });
-    if (!existing) return null;
-    const loan = await prisma.loan.update({
-      where: { id },
-      data: { annualInterestRate: data.annualInterestRate },
-    });
-    return serializeLoan(loan);
-  }
-
-  async syncBalance(
-    loan: {
-      id: string;
-      entryId: string;
-      totalAmount: number;
-      annualInterestRate: number;
-      termMonths: number;
-      startDate: Date;
-      gracePeriodMonths: number;
-      repaymentType: "principal_interest" | "principal_equal";
-      entry: { value: number };
-    },
-    manualBalance?: number,
-    overrideTermMonths?: number
-  ) {
-    const newBalance =
-      manualBalance !== undefined
-        ? manualBalance
-        : calculateLoanStatus(
-            {
-              totalAmount: loan.totalAmount,
-              annualInterestRate: loan.annualInterestRate,
-              termMonths: loan.termMonths,
-              startDate: loan.startDate,
-              gracePeriodMonths: loan.gracePeriodMonths,
-              repaymentType: loan.repaymentType,
-            },
-            new Date()
-          ).nextRemainingPrincipal;
-
-    await prisma.$transaction(async (tx) => {
-      // The route verified ownership; the entry's own userId scopes the lock.
-      const { userId } = await tx.entry.findUniqueOrThrow({
-        where: { id: loan.entryId },
-        select: { userId: true },
-      });
-      await lockEntries(tx, userId, [loan.entryId]);
-      const { value } = await tx.entry.findUniqueOrThrow({
-        where: { id: loan.entryId },
-        select: { value: true },
-      });
-      await postHistory(tx, loan.entryId, {
-        delta: newBalance - d(value),
-        note: "繳款同步",
-      });
-      if (overrideTermMonths !== undefined) {
-        await tx.loan.update({
-          where: { id: loan.id },
-          data: { overrideTermMonths },
-        });
-      }
-    });
-
-    return { loan, entryValue: newBalance };
   }
 
   async deleteByEntryId(entryId: string, userId: string) {

@@ -40,7 +40,6 @@ vi.mock("@repo/shared", async () => {
 });
 
 import { FREE_ENTRY_LIMIT } from "@repo/shared";
-import { prisma } from "@/lib/prisma";
 import { entitlementsService } from "@/services/entitlements.service";
 import { EntryLimitError } from "../../services/entries.service";
 import { loansService } from "../../services/loans.service";
@@ -148,28 +147,3 @@ describe("LoansService.create", () => {
 });
 
 // LoansService.update is covered behaviourally in history-ledger.test.ts.
-
-describe("LoansService.updateRate", () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    vi.mocked(prisma.loan.findFirst).mockResolvedValue(MOCK_LOAN as never);
-    vi.mocked(prisma.loan.update).mockResolvedValue(MOCK_LOAN as never);
-  });
-
-  it("does not overwrite entry.value when updating the interest rate", async () => {
-    await loansService.updateRate("loan-1", { annualInterestRate: 2.5 }, "user-1");
-
-    expect(vi.mocked(prisma.entry.update)).not.toHaveBeenCalled();
-  });
-
-  it("updates the loan annualInterestRate", async () => {
-    await loansService.updateRate("loan-1", { annualInterestRate: 2.5 }, "user-1");
-
-    expect(vi.mocked(prisma.loan.update)).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: { id: "loan-1" },
-        data: { annualInterestRate: 2.5 },
-      })
-    );
-  });
-});
