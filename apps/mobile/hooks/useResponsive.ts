@@ -1,9 +1,14 @@
 import { useWindowDimensions } from "react-native";
 
 /**
- * Narrowest iPad in portrait is the mini at 744pt, and the widest phone
- * (Pro Max landscape aside — the app is portrait-locked) stays well under
- * this, so a single threshold separates the two form factors.
+ * Narrowest iPad in portrait is the mini at 744pt, and the widest phone stays
+ * well under this, so a single threshold separates the two form factors.
+ *
+ * Phones are portrait-locked. iPads are only from the build that sets
+ * `requireFullScreen`: binaries without it, which OTA updates still reach, let
+ * iOS rotate the app and run it in Split View / Stage Manager. So on iPad the
+ * window can change size at any time, and a narrow Split View pane reads as a
+ * phone here.
  */
 export const TABLET_MIN_WIDTH = 700;
 

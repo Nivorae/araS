@@ -11,6 +11,7 @@ import {
 import { ChevronDown, ChevronUp } from "lucide-react-native";
 import { BottomSheet } from "@/components/BottomSheet";
 import { useApi } from "@/lib/api";
+import { formatNumber, formatTWDSpoken } from "@/lib/format";
 import { calculatorCurrencies, fetchTwdRate } from "@/lib/fx";
 import { CONTENT_MAX_WIDTH, useResponsive } from "@/hooks/useResponsive";
 import { useSheetBottomPadding } from "@/hooks/useSheetBottomPadding";
@@ -110,7 +111,9 @@ export function FxCalculatorSheet({
       sheetStyle={[s.sheet, isTablet && s.sheetTablet]}
     >
       <View style={s.handle} />
-      <Text style={s.title}>換算成台幣</Text>
+      <Text style={s.title} accessibilityRole="header">
+        換算成台幣
+      </Text>
 
       <View style={s.body}>
         <Text style={[s.label, s.labelFirst]}>外幣金額</Text>
@@ -124,6 +127,7 @@ export function FxCalculatorSheet({
             placeholderTextColor="#c7c7cc"
             keyboardType="decimal-pad"
             autoFocus
+            accessibilityLabel="外幣金額"
           />
           <Pressable
             onPress={() => {
@@ -132,6 +136,7 @@ export function FxCalculatorSheet({
               setPickerOpen((o) => !o);
             }}
             style={[s.currencyBtn, pickerOpen && s.currencyBtnOpen]}
+            accessibilityRole="button"
             accessibilityLabel={`付款幣別：${selected.name}，點擊更換`}
           >
             <Text style={s.currencyCode}>{selected.code}</Text>
@@ -145,7 +150,12 @@ export function FxCalculatorSheet({
         </View>
 
         {pickerOpen && (
-          <View style={s.grid} onLayout={(e) => setGridWidth(e.nativeEvent.layout.width)}>
+          // The current currency was marked only by the cell colour.
+          <View
+            style={s.grid}
+            onLayout={(e) => setGridWidth(e.nativeEvent.layout.width)}
+            accessibilityRole="radiogroup"
+          >
             {cellWidth > 0 &&
               options.map((c) => {
                 const active = c.code === currency;
@@ -157,6 +167,9 @@ export function FxCalculatorSheet({
                       setPickerOpen(false);
                     }}
                     style={[s.cell, { width: cellWidth }, active && s.cellActive]}
+                    accessibilityRole="radio"
+                    accessibilityState={{ selected: active }}
+                    accessibilityLabel={c.name !== c.code ? `${c.code}，${c.name}` : c.code}
                   >
                     <Text style={[s.cellCode, active && s.cellTextActive]}>{c.code}</Text>
                     <Text style={[s.cellName, active && s.cellTextActive]} numberOfLines={1}>
@@ -181,6 +194,7 @@ export function FxCalculatorSheet({
             placeholderTextColor="#c7c7cc"
             keyboardType="decimal-pad"
             editable={!rateLoading}
+            accessibilityLabel={`匯率，1 ${currency} 換多少新台幣`}
           />
           {rateLoading && <ActivityIndicator size="small" color="#8e8e93" />}
         </View>
@@ -189,18 +203,27 @@ export function FxCalculatorSheet({
         </Text>
 
         <View style={s.result}>
-          <Text style={s.resultText}>= NT$ {twd != null ? twd.toLocaleString() : "--"}</Text>
+          {/* formatNumber, not toLocaleString(): that follows the phone's region
+              (1.234 on a German-region phone). */}
+          <Text
+            style={s.resultText}
+            accessibilityLabel={twd != null ? `等於 ${formatTWDSpoken(twd)}` : "尚未換算"}
+          >
+            = NT$ {twd != null ? formatNumber(twd) : "--"}
+          </Text>
         </View>
       </View>
 
       <View style={[s.actions, { paddingBottom: bottomPad }]}>
-        <Pressable onPress={onClose} style={[s.btn, s.btnGhost]}>
+        <Pressable onPress={onClose} style={[s.btn, s.btnGhost]} accessibilityRole="button">
           <Text style={s.btnGhostText}>取消</Text>
         </Pressable>
         <Pressable
           onPress={handleApply}
           disabled={!valid}
           style={[s.btn, s.btnPrimary, !valid && s.btnDisabled]}
+          accessibilityRole="button"
+          accessibilityState={{ disabled: !valid }}
         >
           <Text style={s.btnPrimaryText}>帶入</Text>
         </Pressable>

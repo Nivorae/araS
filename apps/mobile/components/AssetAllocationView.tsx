@@ -126,7 +126,8 @@ const s = StyleSheet.create({
     backgroundColor: "#fdf1e8",
     gap: 4,
   },
-  warningText: { fontSize: 12, color: "#B8865E", fontWeight: "600" },
+  // Same amber, darkened: #B8865E on #fdf1e8 was 2.86:1; this is 5.05:1 (WCAG AA ≥ 4.5).
+  warningText: { fontSize: 12, color: "#8B5E34", fontWeight: "600" },
   ratioRow: {
     marginTop: 8,
     paddingTop: 10,

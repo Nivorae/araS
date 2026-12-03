@@ -83,6 +83,8 @@ export function BankPickerModal({ visible, onClose, onSelect, selectedCode }: Pr
           style={isTablet ? { width: contentWidth, alignSelf: "center" } : undefined}
           contentContainerStyle={s.grid}
           columnWrapperStyle={s.row}
+          accessibilityRole="radiogroup"
+          // The current bank was marked only by the cell's tint.
           renderItem={({ item }) => (
             <TouchableOpacity
               onPress={() => {
@@ -91,6 +93,9 @@ export function BankPickerModal({ visible, onClose, onSelect, selectedCode }: Pr
               }}
               style={[s.cell, { width: cellSize }, selectedCode === item.code && s.cellSelected]}
               activeOpacity={0.7}
+              accessibilityRole="radio"
+              accessibilityState={{ selected: selectedCode === item.code }}
+              accessibilityLabel={item.name}
             >
               <BankLogo code={item.code} name={item.name} size={cellSize * 0.55} />
               <Text style={s.bankName} numberOfLines={1}>

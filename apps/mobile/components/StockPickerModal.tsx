@@ -198,7 +198,12 @@ export function StockPickerModal({
   const showRecents = recents.length > 0 && !q;
 
   const renderItem = ({ item }: { item: StockItem }) => (
-    <TouchableOpacity onPress={() => handleSelect(item)} style={s.item} activeOpacity={0.7}>
+    <TouchableOpacity
+      onPress={() => handleSelect(item)}
+      style={s.item}
+      activeOpacity={0.7}
+      accessibilityRole="button"
+    >
       <Text style={s.code}>{item.code}</Text>
       <Text style={s.stockName} numberOfLines={1}>
         {displayName(item)}
@@ -274,6 +279,7 @@ export function StockPickerModal({
                           onPress={() => handleSelect(r)}
                           style={[s.item, s.holdingItem]}
                           activeOpacity={0.7}
+                          accessibilityRole="button"
                         >
                           <Text style={[s.code, { color: "#374254" }]}>{r.code}</Text>
                           <Text style={s.stockName} numberOfLines={1}>
@@ -292,6 +298,7 @@ export function StockPickerModal({
                           onPress={() => handleSelect(h)}
                           style={[s.item, s.holdingItem]}
                           activeOpacity={0.7}
+                          accessibilityRole="button"
                         >
                           <Text style={[s.code, { color: "#374254" }]}>{h.code}</Text>
                           <Text style={s.stockName} numberOfLines={1}>

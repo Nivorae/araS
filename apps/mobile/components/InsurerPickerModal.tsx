@@ -37,10 +37,14 @@ export function InsurerPickerModal({ visible, selected, onClose, onSelect }: Pro
             onPress={onClose}
             style={s.closeBtn}
             hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+            accessibilityRole="button"
+            accessibilityLabel="關閉"
           >
             <ChevronLeft size={24} color="#1c1c1e" />
           </TouchableOpacity>
-          <Text style={s.title}>選擇保險公司</Text>
+          <Text style={s.title} accessibilityRole="header">
+            選擇保險公司
+          </Text>
           <View style={{ width: 40 }} />
         </View>
 
@@ -52,6 +56,7 @@ export function InsurerPickerModal({ visible, selected, onClose, onSelect }: Pro
             onChangeText={setQuery}
             placeholder="搜尋保險公司"
             placeholderTextColor="#c7c7cc"
+            accessibilityLabel="搜尋保險公司"
           />
         </View>
 
@@ -71,6 +76,8 @@ export function InsurerPickerModal({ visible, selected, onClose, onSelect }: Pro
                 }}
                 style={s.row}
                 activeOpacity={0.7}
+                accessibilityRole="button"
+                accessibilityState={{ selected: isSelected }}
               >
                 {!isOther && <InsurerLogo name={item} size={28} />}
                 <Text style={[s.rowLabel, isSelected && s.rowLabelActive, isOther && s.otherLabel]}>

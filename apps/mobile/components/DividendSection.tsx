@@ -3,20 +3,35 @@ import {
   ActivityIndicator,
   Alert,
   Animated,
+  FlatList,
   Pressable,
-  ScrollView,
   StyleSheet,
   Text,
   View,
   useWindowDimensions,
+  type AccessibilityActionEvent,
 } from "react-native";
+import { useRouter } from "expo-router";
+import { X } from "lucide-react-native";
 import { BottomSheet } from "@/components/BottomSheet";
 import { pressFeedback, longPressFeedback } from "@/lib/haptics";
 import type { Dividend } from "@repo/shared";
 import { useFinanceActions } from "@/hooks/useFinanceActions";
+import { useIsPremium } from "@/hooks/useIsPremium";
 import { useFinanceStore } from "@/store/financeStore";
+import { formatNumber, formatTWD } from "@/lib/format";
+import { PAYWALL_SOURCES } from "@/lib/analytics";
 import DividendForm from "@/components/DividendForm";
 import ReinvestSheet from "@/components/ReinvestSheet";
+
+/** Dividend amounts keep their cents (a converted US dividend rarely lands on a whole NT$). */
+const formatAmount = (n: number) => formatNumber(n, 2);
+
+/** "2026-03-15…" → "2026年3月15日", for VoiceOver. */
+function spokenDate(iso: string): string {
+  const [y, m, d] = iso.slice(0, 10).split("-").map(Number);
+  return y && m && d ? `${y}年${m}月${d}日` : iso.slice(0, 10);
+}
 
 /**
  * 一列股利。獨立成元件是為了讓每一列各自持有一個 Animated.Value —— 放在
@@ -56,6 +71,29 @@ function DividendRow({
   );
 
   const d = dividend;
+  const reinvestedUnits = d.reinvestUnits != null ? `${d.reinvestUnits.toFixed(2)} 股` : "";
+
+  // The row is one VoiceOver element (an accessible Pressable hides what is
+  // inside it), so 再投資 — and 刪除, which is long-press only — are offered as
+  // its actions, and the label carries everything the row shows.
+  const accessibilityLabel = [
+    spokenDate(d.payDate),
+    `股利 新台幣 ${formatAmount(d.amount)} 元`,
+    d.perShare != null ? `每股 ${d.perShare} × ${d.shares ?? "—"} 股` : null,
+    d.reinvestedAt ? `已再投資 ${reinvestedUnits}` : null,
+  ]
+    .filter(Boolean)
+    .join("，");
+  const accessibilityActions = isDeleting
+    ? []
+    : [
+        ...(d.reinvestedAt ? [] : [{ name: "reinvest", label: "再投資" }]),
+        { name: "delete", label: "刪除" },
+      ];
+  const onAccessibilityAction = (e: AccessibilityActionEvent) => {
+    if (e.nativeEvent.actionName === "reinvest") onReinvest();
+    else if (e.nativeEvent.actionName === "delete") onLongPress();
+  };
 
   return (
     <Animated.View style={{ transform: [{ scale }] }}>
@@ -73,8 +111,13 @@ function DividendRow({
         onPressOut={() => animateTo(1)}
         disabled={isDeleting}
         style={[s.row, isDeleting && s.rowDeleting]}
+        accessibilityRole="button"
+        accessibilityLabel={accessibilityLabel}
+        accessibilityHint={isDeleting ? "刪除中" : "點兩下可編輯"}
+        accessibilityActions={accessibilityActions}
+        onAccessibilityAction={onAccessibilityAction}
       >
-        <View>
+        <View style={s.rowLeft}>
           <Text style={s.rowDate}>{d.payDate.slice(0, 10)}</Text>
           {d.perShare != null && (
             <Text style={s.rowMeta}>
@@ -88,21 +131,25 @@ function DividendRow({
             <Text style={s.rowMeta}>刪除中…</Text>
           </View>
         ) : (
-          <View style={s.rowRight}>
-            <Text style={s.rowAmount}>+NT$ {d.amount.toLocaleString()}</Text>
-            {d.reinvestedAt ? (
-              <Text style={s.rowMeta}>
-                已再投資 {d.reinvestUnits != null ? `${d.reinvestUnits.toFixed(2)} 股` : ""}
-              </Text>
-            ) : (
+          <View style={s.rowEnd}>
+            <View style={s.rowRight}>
+              <Text style={s.rowAmount}>+NT$ {formatAmount(d.amount)}</Text>
+              {d.reinvestedAt ? <Text style={s.rowMeta}>已再投資 {reinvestedUnits}</Text> : null}
+            </View>
+            {/* Its own slot beside the amount, not stacked under it: stacked, the
+                button could only be as tall as the 12pt text (hitSlop can't
+                reach past the column it sits in). Here it's 36pt with 4pt of
+                slop either side, inside the row. */}
+            {!d.reinvestedAt && (
               <Pressable
                 onPress={() => {
                   pressFeedback();
                   onReinvest();
                 }}
-                hitSlop={6}
+                hitSlop={{ top: 4, bottom: 4, left: 6, right: 6 }}
+                style={({ pressed }) => [s.reinvestBtn, { opacity: pressed ? 0.6 : 1 }]}
               >
-                <Text style={s.reinvestBtn}>再投資</Text>
+                <Text style={s.reinvestBtnText}>再投資</Text>
               </Pressable>
             )}
           </View>
@@ -110,6 +157,10 @@ function DividendRow({
       </Pressable>
     </Animated.View>
   );
+}
+
+function RowSeparator() {
+  return <View style={s.separator} />;
 }
 
 interface DividendSectionProps {
@@ -142,6 +193,13 @@ export default function DividendSection({
   const { fetchDividends, deleteDividend, fetchAll, fetchEntryHistory } = useFinanceActions();
   const entries = useFinanceStore((s) => s.entries);
   const { height: windowHeight } = useWindowDimensions();
+  const router = useRouter();
+  const { isPremium, loading: premiumLoading } = useIsPremium();
+  // Adding and reinvesting are Premium. A free user is sent to the paywall
+  // before the form opens, not after filling it in; the forms keep their
+  // submit-time check as a backstop and the server stays the authority.
+  // Editing an existing dividend isn't gated (nor is it on the server).
+  const premiumBlocked = !premiumLoading && !isPremium;
 
   const [rows, setRows] = useState<Dividend[]>([]);
   const [formOpen, setFormOpen] = useState(false);
@@ -294,9 +352,7 @@ export default function DividendSection({
               <View style={s.tlStat}>
                 <Text style={s.tlLabel}>平均單次股利</Text>
                 <Text style={s.tlValue}>
-                  {avgPerPayment != null
-                    ? `NT$ ${Math.round(avgPerPayment).toLocaleString()}`
-                    : "—"}
+                  {avgPerPayment != null ? formatTWD(avgPerPayment) : "—"}
                 </Text>
               </View>
             </View>
@@ -307,6 +363,10 @@ export default function DividendSection({
                 { backgroundColor: color },
                 isLightCat && { borderWidth: 1, borderColor: "#e5e5ea" },
               ]}
+              // Badge, number and corner "NT$" are three separate texts; read
+              // them as the one figure they are.
+              accessible
+              accessibilityLabel={`當年股息，新台幣 ${formatAmount(thisYearTotal)} 元`}
             >
               <View style={s.trBadgeWrap} pointerEvents="none">
                 <View style={s.trBadge}>
@@ -320,7 +380,7 @@ export default function DividendSection({
                   adjustsFontSizeToFit
                   minimumFontScale={0.4}
                 >
-                  {thisYearTotal.toLocaleString()}
+                  {formatAmount(thisYearTotal)}
                 </Text>
               </View>
               <Text
@@ -335,7 +395,12 @@ export default function DividendSection({
           </View>
 
           <View style={s.gridRow}>
-            <Pressable style={s.cellBL} onPress={() => setHistoryOpen(true)}>
+            <Pressable
+              style={s.cellBL}
+              onPress={() => setHistoryOpen(true)}
+              accessibilityRole="button"
+              accessibilityHint="查看全部股利紀錄"
+            >
               <Text style={s.blLabel}>股利明細</Text>
               {rows.length === 0 ? (
                 <Text style={s.blEmpty}>還沒有紀錄</Text>
@@ -344,7 +409,7 @@ export default function DividendSection({
                   {rows.slice(0, 3).map((d) => (
                     <View key={d.id} style={s.blRow}>
                       <Text style={s.blDate}>{d.payDate.slice(5, 10)}</Text>
-                      <Text style={s.blAmount}>+{d.amount.toLocaleString()}</Text>
+                      <Text style={s.blAmount}>+{formatAmount(d.amount)}</Text>
                     </View>
                   ))}
                   {rows.length > 3 && <Text style={s.blMore}>還有 {rows.length - 3} 筆…</Text>}
@@ -354,11 +419,17 @@ export default function DividendSection({
 
             <View style={s.cellBR}>
               <Pressable
-                onPress={() => setFormOpen(true)}
+                onPress={() =>
+                  premiumBlocked
+                    ? router.push(`/paywall?source=${PAYWALL_SOURCES.DIVIDEND_FORM}`)
+                    : setFormOpen(true)
+                }
                 style={({ pressed }) => [
                   s.brAddBtn,
                   { backgroundColor: color, opacity: pressed ? 0.85 : 1 },
                 ]}
+                accessibilityRole="button"
+                accessibilityLabel="新增股利"
               >
                 <Text style={[s.brAddBtnText, { color: isLightCat ? "#1c1c1e" : "#ffffff" }]}>
                   ＋ 新增
@@ -367,6 +438,7 @@ export default function DividendSection({
               <Pressable
                 onPress={() => setHistoryOpen(true)}
                 style={({ pressed }) => [s.brHistoryBtn, { opacity: pressed ? 0.7 : 1 }]}
+                accessibilityRole="button"
               >
                 <Text style={s.brHistoryBtnText}>歷史紀錄</Text>
               </Pressable>
@@ -383,25 +455,47 @@ export default function DividendSection({
         sheetStyle={[s.modalSheet, { maxHeight: windowHeight * 0.8 }]}
       >
         <View style={s.modalHandle} />
-        <Text style={s.modalTitle}>股利紀錄</Text>
-        <ScrollView style={s.modalScroll} contentContainerStyle={s.modalListContent}>
-          {rows.length === 0 ? (
-            <Text style={s.empty}>還沒有股利紀錄</Text>
-          ) : (
-            rows.map((d, i) => (
-              <View key={d.id}>
-                {i > 0 && <View style={s.separator} />}
-                <DividendRow
-                  dividend={d}
-                  isDeleting={deletingId === d.id}
-                  onPress={() => openEdit(d)}
-                  onLongPress={() => confirmDelete(d)}
-                  onReinvest={() => openFromHistory(() => setReinvestTarget(d))}
-                />
-              </View>
-            ))
+        <View style={s.modalHeader}>
+          <Text style={s.modalTitle} accessibilityRole="header">
+            股利紀錄
+          </Text>
+          {/* This sheet has no 取消: without a button, the only ways out were the
+              unlabelled backdrop and VoiceOver's escape gesture. */}
+          <Pressable
+            onPress={() => setHistoryOpen(false)}
+            style={({ pressed }) => [s.modalClose, { opacity: pressed ? 0.5 : 1 }]}
+            accessibilityRole="button"
+            accessibilityLabel="關閉"
+          >
+            <X size={18} color="#8e8e93" />
+          </Pressable>
+        </View>
+        {/* Virtualized: years of payouts would otherwise mount every row (each
+            with its own animated value) the moment the sheet opens. */}
+        <FlatList
+          style={s.modalScroll}
+          contentContainerStyle={s.modalListContent}
+          data={rows}
+          keyExtractor={(d) => d.id}
+          extraData={deletingId}
+          ItemSeparatorComponent={RowSeparator}
+          ListEmptyComponent={<Text style={s.empty}>還沒有股利紀錄</Text>}
+          renderItem={({ item: d }) => (
+            <DividendRow
+              dividend={d}
+              isDeleting={deletingId === d.id}
+              onPress={() => openEdit(d)}
+              onLongPress={() => confirmDelete(d)}
+              onReinvest={() =>
+                openFromHistory(() =>
+                  premiumBlocked
+                    ? router.push(`/paywall?source=${PAYWALL_SOURCES.DIVIDEND_REINVEST}`)
+                    : setReinvestTarget(d)
+                )
+              }
+            />
           )}
-        </ScrollView>
+        />
         <Text style={s.hint}>點一下可編輯，長按可刪除</Text>
       </BottomSheet>
 
@@ -520,12 +614,13 @@ const s = StyleSheet.create({
     padding: 14,
   },
   blLabel: { fontSize: 12, color: "#8e8e93", marginBottom: 8 },
-  blEmpty: { fontSize: 13, color: "#c7c7cc" },
+  // #c7c7cc on white is 1.7:1 — unreadable; #8e8e93 is the app's secondary text.
+  blEmpty: { fontSize: 13, color: "#8e8e93" },
   blList: { gap: 6 },
   blRow: { flexDirection: "row", justifyContent: "space-between" },
   blDate: { fontSize: 12, color: "#8e8e93" },
   blAmount: { fontSize: 13, fontWeight: "600", color: "#1c1c1e" },
-  blMore: { fontSize: 11, color: "#c7c7cc", marginTop: 4 },
+  blMore: { fontSize: 11, color: "#8e8e93", marginTop: 4 },
 
   // ── 右下：新增／歷史紀錄 ───────────────────────────────────────────
   // 按鈕不再撐滿整格高度 —— 固定小巧尺寸、置中排列，格子其餘空間留白。
@@ -559,15 +654,25 @@ const s = StyleSheet.create({
     borderRadius: 2,
     backgroundColor: "#e5e5ea",
     alignSelf: "center",
-    marginBottom: 16,
+    marginBottom: 8,
   },
+  // Title centred across the sheet; the 44pt close button sits on its right.
+  modalHeader: { minHeight: 44, justifyContent: "center", marginBottom: 8 },
   modalTitle: {
     fontSize: 16,
     fontWeight: "600",
     color: "#1c1c1e",
     textAlign: "center",
-    marginBottom: 16,
-    paddingHorizontal: 20,
+    paddingHorizontal: 56,
+  },
+  modalClose: {
+    position: "absolute",
+    right: 8,
+    top: 0,
+    width: 44,
+    height: 44,
+    alignItems: "center",
+    justifyContent: "center",
   },
   modalScroll: { flexGrow: 0 },
   modalListContent: { paddingHorizontal: 20, paddingBottom: 12 },
@@ -582,9 +687,21 @@ const s = StyleSheet.create({
   rowDeleting: { opacity: 0.5 },
   rowDate: { fontSize: 14, color: "#1c1c1e" },
   rowMeta: { fontSize: 12, color: "#8e8e93", marginTop: 2 },
+  // The 再投資 pill now shares the row; the left column wraps instead of
+  // pushing it off a narrow (or large-text) screen.
+  rowLeft: { flexShrink: 1, marginRight: 12 },
+  rowEnd: { flexDirection: "row", alignItems: "center", gap: 12 },
   rowRight: { alignItems: "flex-end", gap: 4 },
   rowAmount: { fontSize: 14, fontWeight: "600", color: "#1c1c1e" },
-  reinvestBtn: { fontSize: 12, color: "#66788E", fontWeight: "600" },
+  reinvestBtn: {
+    minHeight: 36,
+    paddingHorizontal: 12,
+    borderRadius: 18,
+    backgroundColor: "#f2f2f7",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  reinvestBtnText: { fontSize: 13, color: "#66788E", fontWeight: "600" },
   empty: {
     fontSize: 13,
     color: "#8e8e93",
@@ -594,7 +711,7 @@ const s = StyleSheet.create({
   },
   hint: {
     fontSize: 11,
-    color: "#c7c7cc",
+    color: "#8e8e93",
     marginTop: 4,
     marginBottom: 20,
     paddingHorizontal: 20,

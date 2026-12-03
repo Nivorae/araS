@@ -1,5 +1,6 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
+  AccessibilityInfo,
   ActivityIndicator,
   Alert,
   KeyboardAvoidingView,
@@ -27,6 +28,7 @@ import {
   type CreateInsurance,
   type UpdateInsurance,
 } from "@repo/shared";
+import { confirmDiscardChanges, useConfirmDiscardOnLeave } from "@/hooks/useConfirmDiscard";
 import { useFinanceActions } from "@/hooks/useFinanceActions";
 import { useResponsive } from "@/hooks/useResponsive";
 import { useIsPremium } from "@/hooks/useIsPremium";
@@ -83,6 +85,9 @@ export interface InsuranceFormProps {
    * the dark default reads fine; an embedded caller with a dark card theme
    * must pass its own contrasting color or these become invisible. */
   headerColor?: string;
+  /** Told whenever the form gains or loses unsaved edits, so an embedding
+   * screen can guard its own ways of closing the form (a backdrop tap). */
+  onDirtyChange?: (dirty: boolean) => void;
 }
 
 export function InsuranceForm({
@@ -93,6 +98,7 @@ export function InsuranceForm({
   onSaved,
   embedded = false,
   headerColor = "#1c1c1e",
+  onDirtyChange,
 }: InsuranceFormProps) {
   const { isTablet, contentWidth } = useResponsive();
   const { addInsurance, updateInsurance, fetchAll } = useFinanceActions();
@@ -133,6 +139,45 @@ export function InsuranceForm({
   }>({});
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+
+  // Unsaved edits = anything that differs from what the form opened with, so
+  // typing a value and deleting it again doesn't count.
+  const snapshot = JSON.stringify([
+    insuranceType,
+    insurer,
+    insuredName,
+    policyName,
+    policyNumber,
+    startDate,
+    paymentTermYears,
+    coveragePeriod,
+    annualPremium,
+    coverage,
+  ]);
+  const [openedWith] = useState(snapshot);
+  const dirty = snapshot !== openedWith;
+
+  useEffect(() => {
+    onDirtyChange?.(dirty);
+  }, [dirty, onDirtyChange]);
+
+  // As a route, every way off the screen (the back button's router.back(),
+  // the edge swipe) asks first while there are edits. Embedded, it guards the
+  // host screen the same way. Lifted while saving: the save carries on anyway.
+  const allowLeave = useConfirmDiscardOnLeave(dirty && !submitting);
+
+  // Embedded, "back" only swaps the card to its read-only view. There's no
+  // navigation for the guard above to catch, so it asks here instead.
+  const requestBack = () => {
+    if (embedded && dirty) confirmDiscardChanges(onBack);
+    else onBack();
+  };
+
+  // Errors sit at the bottom of a long form, often under the keyboard;
+  // VoiceOver users otherwise get no sign that saving failed.
+  useEffect(() => {
+    if (error) AccessibilityInfo.announceForAccessibility(error);
+  }, [error]);
 
   const remainingOptions: CoverageOption[] = useMemo(() => {
     if (!insuranceType || insuranceType === "OTHER") return [];
@@ -186,6 +231,8 @@ export function InsuranceForm({
     if (!insurer.trim()) errs.insurer = "請輸入保險公司";
     if (!insuredName.trim()) errs.insuredName = "請輸入被保人";
     setErrors(errs);
+    const first = errs.insuranceType ?? errs.insurer ?? errs.insuredName;
+    if (first) AccessibilityInfo.announceForAccessibility(first);
     return Object.keys(errs).length === 0;
   };
 
@@ -254,6 +301,8 @@ export function InsuranceForm({
       // `pointerEvents` below) stays true through the caller's own post-save
       // work too — otherwise fields would be editable again for however long
       // an embedded caller takes to act on `saved`, before it switches away.
+      // The edits are saved: leaving now mustn't ask to discard them.
+      allowLeave();
       await onSaved(saved);
     } catch (e) {
       if (e instanceof ApiError && e.code === "PREMIUM_REQUIRED") {
@@ -270,7 +319,12 @@ export function InsuranceForm({
 
   return (
     <Wrapper style={embedded ? s.flex : s.root}>
-      <KeyboardAvoidingView style={s.flex} behavior={Platform.OS === "ios" ? "padding" : "height"}>
+      {/* iOS uses the ScrollView's automaticallyAdjustKeyboardInsets instead:
+          it measures the keyboard in window coordinates, so it's right wherever
+          the form sits. A KAV measures from its own parent; inside the
+          overview's centred card that's the wrong origin, and the keypad
+          covered the lower fields. */}
+      <KeyboardAvoidingView style={s.flex} behavior="height" enabled={Platform.OS === "android"}>
         <ScrollView
           style={s.flex}
           contentContainerStyle={[
@@ -278,10 +332,13 @@ export function InsuranceForm({
             isTablet && { width: contentWidth, alignSelf: "center" },
           ]}
           keyboardShouldPersistTaps="handled"
+          automaticallyAdjustKeyboardInsets
+          // The number / decimal pads have no return key: dragging the form hides them.
+          keyboardDismissMode="interactive"
         >
           <View style={[s.navRow, embedded && s.navRowEmbedded]}>
             <TouchableOpacity
-              onPress={onBack}
+              onPress={requestBack}
               disabled={submitting}
               style={[
                 s.navCircle,
@@ -289,6 +346,8 @@ export function InsuranceForm({
                 { opacity: submitting ? 0.4 : 1 },
               ]}
               hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              accessibilityRole="button"
+              accessibilityLabel="返回"
             >
               <ChevronLeft size={20} color={headerColor} />
             </TouchableOpacity>
@@ -301,6 +360,8 @@ export function InsuranceForm({
                 { opacity: submitting ? 0.4 : 1 },
               ]}
               hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              accessibilityRole="button"
+              accessibilityLabel={submitting ? "儲存中" : "儲存"}
             >
               {submitting ? (
                 <ActivityIndicator size="small" color="#B8865E" />
@@ -314,20 +375,22 @@ export function InsuranceForm({
               own post-save work (see `onSaved` above) — so nothing here can be
               changed between tapping save and the screen actually moving on. */}
           <View pointerEvents={submitting ? "none" : "auto"}>
-            <Text style={[s.titleText, { color: headerColor }]}>
+            <Text style={[s.titleText, { color: headerColor }]} accessibilityRole="header">
               {isEdit ? "編輯保單" : "新增保單"}
             </Text>
 
             {/* ── Step 1: 險種 ─────────────────────────────────────────── */}
             <View style={s.card}>
               <Text style={s.sectionLabel}>險種</Text>
-              <View style={s.chipRow}>
+              <View style={s.chipRow} accessibilityRole="radiogroup" accessibilityLabel="險種">
                 {INSURANCE_TYPES.map((type) => (
                   <TouchableOpacity
                     key={type}
                     onPress={() => handleSelectType(type)}
                     style={[s.chip, insuranceType === type && s.chipActive]}
                     activeOpacity={0.7}
+                    accessibilityRole="radio"
+                    accessibilityState={{ selected: insuranceType === type }}
                   >
                     <Text style={[s.chipText, insuranceType === type && s.chipTextActive]}>
                       {INSURANCE_TYPE_LABELS[type]}
@@ -335,7 +398,11 @@ export function InsuranceForm({
                   </TouchableOpacity>
                 ))}
               </View>
-              {errors.insuranceType && <Text style={s.err}>{errors.insuranceType}</Text>}
+              {errors.insuranceType && (
+                <Text style={s.err} accessibilityLiveRegion="polite">
+                  {errors.insuranceType}
+                </Text>
+              )}
             </View>
 
             {/* ── Step 2: 基本資料 ─────────────────────────────────────── */}
@@ -347,6 +414,8 @@ export function InsuranceForm({
                     onPress={() => setShowInsurerPicker(true)}
                     style={s.rowRight}
                     activeOpacity={0.7}
+                    accessibilityRole="button"
+                    accessibilityLabel={`保險公司，${insurer || "未選擇"}`}
                   >
                     {insurer ? (
                       <View style={s.insurerValue}>
@@ -366,6 +435,7 @@ export function InsuranceForm({
                       onChangeText={handleInsurerChange}
                       placeholder="輸入保險公司名稱"
                       placeholderTextColor="#c7c7cc"
+                      accessibilityLabel="保險公司"
                     />
                   </View>
                 )}
@@ -377,11 +447,16 @@ export function InsuranceForm({
                     setInsurer("");
                   }}
                   style={s.switchModeRow}
+                  accessibilityRole="button"
                 >
                   <Text style={s.switchModeLink}>改用清單選擇</Text>
                 </TouchableOpacity>
               )}
-              {errors.insurer && <Text style={s.err}>{errors.insurer}</Text>}
+              {errors.insurer && (
+                <Text style={s.err} accessibilityLiveRegion="polite">
+                  {errors.insurer}
+                </Text>
+              )}
               <View style={s.sep} />
 
               <View style={s.row}>
@@ -392,9 +467,14 @@ export function InsuranceForm({
                   onChangeText={handleInsuredNameChange}
                   placeholder="本人"
                   placeholderTextColor="#c7c7cc"
+                  accessibilityLabel="被保人"
                 />
               </View>
-              {errors.insuredName && <Text style={s.err}>{errors.insuredName}</Text>}
+              {errors.insuredName && (
+                <Text style={s.err} accessibilityLiveRegion="polite">
+                  {errors.insuredName}
+                </Text>
+              )}
               <View style={s.sep} />
 
               <View style={s.row}>
@@ -405,6 +485,7 @@ export function InsuranceForm({
                   onChangeText={setPolicyName}
                   placeholder="選填"
                   placeholderTextColor="#c7c7cc"
+                  accessibilityLabel="保單名稱"
                 />
               </View>
               <View style={s.sep} />
@@ -417,6 +498,7 @@ export function InsuranceForm({
                   onChangeText={setPolicyNumber}
                   placeholder="選填"
                   placeholderTextColor="#c7c7cc"
+                  accessibilityLabel="保單號碼"
                 />
               </View>
               <View style={s.sep} />
@@ -425,6 +507,8 @@ export function InsuranceForm({
                 style={s.row}
                 onPress={() => setShowDatePicker(true)}
                 activeOpacity={0.7}
+                accessibilityRole="button"
+                accessibilityLabel={`投保日期，${startDate ? formatDisplayDate(startDate) : "未選擇"}`}
               >
                 <Text style={s.rowLabel}>投保日期</Text>
                 <View style={s.rowRight}>
@@ -445,6 +529,7 @@ export function InsuranceForm({
                   placeholder="選填"
                   placeholderTextColor="#c7c7cc"
                   keyboardType="number-pad"
+                  accessibilityLabel="繳費年期（年）"
                 />
               </View>
               <View style={s.sep} />
@@ -457,6 +542,7 @@ export function InsuranceForm({
                   onChangeText={setCoveragePeriod}
                   placeholder="終身／定期到 X 歲"
                   placeholderTextColor="#c7c7cc"
+                  accessibilityLabel="保障期間"
                 />
               </View>
               <View style={s.sep} />
@@ -470,6 +556,7 @@ export function InsuranceForm({
                   placeholder="選填"
                   placeholderTextColor="#c7c7cc"
                   keyboardType="decimal-pad"
+                  accessibilityLabel="年繳保費"
                 />
               </View>
             </View>
@@ -487,6 +574,7 @@ export function InsuranceForm({
                         onChangeText={(t) => updateCoverageLabel(item.key, t)}
                         placeholder="保障名稱"
                         placeholderTextColor="#c7c7cc"
+                        accessibilityLabel="保障名稱"
                       />
                     ) : (
                       <Text style={s.coverageLabel} numberOfLines={1}>
@@ -500,8 +588,14 @@ export function InsuranceForm({
                       placeholder="0"
                       placeholderTextColor="#c7c7cc"
                       keyboardType="decimal-pad"
+                      accessibilityLabel={`${item.label || "保障"}金額`}
                     />
-                    <TouchableOpacity onPress={() => removeCoverage(item.key)} hitSlop={8}>
+                    <TouchableOpacity
+                      onPress={() => removeCoverage(item.key)}
+                      hitSlop={12}
+                      accessibilityRole="button"
+                      accessibilityLabel={`移除${item.label || "這個保障項目"}`}
+                    >
                       <X size={16} color="#8e8e93" />
                     </TouchableOpacity>
                   </View>
@@ -511,6 +605,7 @@ export function InsuranceForm({
                     onPress={handleAddCoverage}
                     style={s.addCoverageBtn}
                     activeOpacity={0.7}
+                    accessibilityRole="button"
                   >
                     <Text style={s.addCoverageText}>+ 新增保障</Text>
                   </TouchableOpacity>
@@ -518,7 +613,11 @@ export function InsuranceForm({
               </View>
             )}
 
-            {error != null && <Text style={s.errorText}>{error}</Text>}
+            {error != null && (
+              <Text style={s.errorText} accessibilityLiveRegion="polite">
+                {error}
+              </Text>
+            )}
           </View>
         </ScrollView>
       </KeyboardAvoidingView>

@@ -1,7 +1,6 @@
-import { ActivityIndicator, StyleSheet, Text, View } from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { EntryForm } from "@/components/EntryForm";
+import { EntryMissing } from "@/components/EntryMissing";
 import { useFinanceStore } from "@/store/financeStore";
 import { getTopCategory } from "@/lib/categoryConfig";
 
@@ -12,19 +11,7 @@ export default function EditEntryScreen() {
   const topCat = entry ? getTopCategory(entry.topCategory) : null;
   const addRecord = mode === "add";
 
-  if (!entry || !topCat) {
-    return (
-      <SafeAreaView style={s.root}>
-        <View style={s.center}>
-          {entry === undefined ? (
-            <ActivityIndicator size="large" color="#374254" />
-          ) : (
-            <Text style={s.error}>找不到資產項目</Text>
-          )}
-        </View>
-      </SafeAreaView>
-    );
-  }
+  if (!entry || !topCat) return <EntryMissing />;
 
   return (
     <EntryForm
@@ -65,9 +52,3 @@ export default function EditEntryScreen() {
     />
   );
 }
-
-const s = StyleSheet.create({
-  root: { flex: 1, backgroundColor: "#f2f2f7" },
-  center: { flex: 1, alignItems: "center", justifyContent: "center" },
-  error: { fontSize: 16, color: "#ff3b30" },
-});

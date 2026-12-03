@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import { Animated, Easing, Pressable, StyleSheet, View } from "react-native";
+import { isReduceMotionEnabled, useReduceMotion } from "@/hooks/useReduceMotion";
 
 /**
  * Animated balance scale — mirrors web's TransactionsPage BalanceScale.
@@ -13,19 +14,24 @@ export function BalanceScale({ assets, liabilities }: { assets: number; liabilit
   // animated tilt value in degrees
   const tilt = useRef(new Animated.Value(0)).current;
   const isJiggling = useRef(false);
+  const reduceMotion = useReduceMotion();
 
   // settle to resting rotation on mount / when rotation changes
   useEffect(() => {
+    if (reduceMotion) {
+      tilt.setValue(rotation);
+      return;
+    }
     Animated.timing(tilt, {
       toValue: rotation,
       duration: 1300,
       easing: Easing.bezier(0.34, 1.56, 0.64, 1),
       useNativeDriver: true,
     }).start();
-  }, [rotation, tilt]);
+  }, [rotation, tilt, reduceMotion]);
 
   function jiggle(side: "left" | "right") {
-    if (isJiggling.current) return;
+    if (isJiggling.current || isReduceMotionEnabled()) return;
     isJiggling.current = true;
     const dir = side === "left" ? -1 : 1;
     const seq = (to: number, duration: number) =>
@@ -56,8 +62,14 @@ export function BalanceScale({ assets, liabilities }: { assets: number; liabilit
     outputRange: ["30deg", "-30deg"],
   });
 
+  // Decorative: the figures it weighs are printed right below it. Hidden from
+  // VoiceOver, which would otherwise find two unlabelled tappable pans.
   return (
-    <View style={s.root}>
+    <View
+      style={s.root}
+      accessibilityElementsHidden
+      importantForAccessibility="no-hide-descendants"
+    >
       {/* Stand */}
       <View style={s.stand} />
       {/* Pivot dot */}

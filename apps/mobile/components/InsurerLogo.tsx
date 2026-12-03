@@ -27,7 +27,13 @@ export function InsurerLogo({ name, size = 32 }: Props) {
 
   if (stage === -1 || !code || !BASE_URL) {
     return (
-      <View style={[s.fallback, { width: size, height: size, borderRadius: r }]}>
+      // Decorative: the insurer's name is always printed beside the logo, and
+      // VoiceOver would otherwise read this initial out as a word of its own.
+      <View
+        style={[s.fallback, { width: size, height: size, borderRadius: r }]}
+        accessibilityElementsHidden
+        importantForAccessibility="no-hide-descendants"
+      >
         <Text style={[s.initial, { fontSize: Math.round(size * 0.4) }]}>{name[0]}</Text>
       </View>
     );

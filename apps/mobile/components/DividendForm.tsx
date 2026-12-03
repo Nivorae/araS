@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import {
+  AccessibilityInfo,
   Alert,
   Pressable,
   ScrollView,
@@ -15,6 +16,7 @@ import { useRouter } from "expo-router";
 import type { Dividend } from "@repo/shared";
 import { Calendar } from "lucide-react-native";
 import { useApi } from "@/lib/api";
+import { confirmDiscardChanges } from "@/hooks/useConfirmDiscard";
 import { useFinanceActions } from "@/hooks/useFinanceActions";
 import { useIsPremium } from "@/hooks/useIsPremium";
 import { useFinanceStore } from "@/store/financeStore";
@@ -23,6 +25,7 @@ import { DatePickerModal } from "./DatePickerModal";
 import { CONTENT_MAX_WIDTH, useResponsive } from "@/hooks/useResponsive";
 import { useSheetBottomPadding } from "@/hooks/useSheetBottomPadding";
 import { parseISODate, toISODate, todayISO, formatDisplayDate } from "@/lib/date";
+import { formatNumber } from "@/lib/format";
 import { PAYWALL_SOURCES } from "@/lib/analytics";
 
 interface DividendFormProps {
@@ -86,8 +89,29 @@ export default function DividendForm({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [showDatePicker, setShowDatePicker] = useState(false);
+  // Set by the user's own edits only — the prefilled shares / per-share rate
+  // don't count, so opening and closing an untouched form never asks.
+  const [dirty, setDirty] = useState(false);
 
   const isTWD = subCategory === "台股";
+
+  /** Every user edit: clears a stale error and marks the form as having edits. */
+  const edited = () => {
+    setError(null);
+    setDirty(true);
+  };
+
+  // Mid-save there's nothing to discard: the request carries on either way.
+  const requestClose = () => {
+    if (dirty && !submitting) confirmDiscardChanges(onClose);
+    else onClose();
+  };
+
+  // The error sits at the bottom of a scrolling form, often below the
+  // keyboard; VoiceOver users otherwise get no sign that saving failed.
+  useEffect(() => {
+    if (error) AccessibilityInfo.announceForAccessibility(error);
+  }, [error]);
 
   // FIX FOR FINDINGS 1 & 2 — the sheet is never unmounted, only `<Modal
   // visible>` toggles the native overlay, so every `useState` initialiser
@@ -113,6 +137,7 @@ export default function DividendForm({
     setPerShareStr("");
     setSharesStr(currentShares != null ? String(currentShares) : "");
     setError(null);
+    setDirty(false);
     if (editing) {
       setPayDate(editing.payDate.slice(0, 10));
       setAmountStr(String(editing.amount));
@@ -325,17 +350,20 @@ export default function DividendForm({
   return (
     <BottomSheet
       visible={visible}
-      onClose={onClose}
+      onClose={requestClose}
+      // With edits, a stray tap beside the sheet mustn't throw them away;
+      // 取消 / the escape gesture ask first instead.
+      dismissOnBackdrop={!dirty}
       sheetStyle={[s.sheet, { maxHeight: windowHeight * 0.88 }, isTablet && s.sheetTablet]}
     >
       <View style={s.handle} />
-      <Text style={s.title}>
+      <Text style={s.title} accessibilityRole="header">
         {isEdit ? "編輯股利" : "新增股利"} · {entryName}
       </Text>
 
       <ScrollView style={s.body}>
         {!isEdit && (
-          <View style={s.segment}>
+          <View style={s.segment} accessibilityRole="radiogroup">
             {[
               { m: "amount" as const, label: "依總金額" },
               { m: "perShare" as const, label: "依每股股利" },
@@ -347,6 +375,8 @@ export default function DividendForm({
                   setError(null);
                 }}
                 style={[s.segmentBtn, mode === m && s.segmentBtnActive]}
+                accessibilityRole="radio"
+                accessibilityState={{ selected: mode === m }}
               >
                 <Text style={[s.segmentText, mode === m && s.segmentTextActive]}>{label}</Text>
               </Pressable>
@@ -360,7 +390,13 @@ export default function DividendForm({
                 same DatePickerModal InsuranceForm/EntryForm already use for
                 every other date field in the app; `payDate` stays a
                 YYYY-MM-DD string in state. */}
-        <Pressable style={s.dateRow} onPress={() => setShowDatePicker(true)}>
+        <Pressable
+          style={s.dateRow}
+          onPress={() => setShowDatePicker(true)}
+          accessibilityRole="button"
+          accessibilityLabel={`發放日，${formatDisplayDate(payDate)}`}
+          accessibilityHint="點兩下可選擇日期"
+        >
           <Text style={s.dateRowText}>{formatDisplayDate(payDate)}</Text>
           <Calendar size={16} color="#8e8e93" />
         </Pressable>
@@ -373,11 +409,12 @@ export default function DividendForm({
               value={perShareStr}
               onChangeText={(v) => {
                 setPerShareStr(v);
-                setError(null);
+                edited();
               }}
               keyboardType="decimal-pad"
               placeholder="例如 4.5"
               placeholderTextColor="#c7c7cc"
+              accessibilityLabel="每股股利"
             />
             <Text style={s.label}>股數</Text>
             <TextInput
@@ -385,11 +422,12 @@ export default function DividendForm({
               value={sharesStr}
               onChangeText={(v) => {
                 setSharesStr(v);
-                setError(null);
+                edited();
               }}
               keyboardType="decimal-pad"
               placeholder="持股數"
               placeholderTextColor="#c7c7cc"
+              accessibilityLabel="股數"
             />
           </>
         ) : (
@@ -400,11 +438,12 @@ export default function DividendForm({
               value={amountStr}
               onChangeText={(v) => {
                 setAmountStr(v);
-                setError(null);
+                edited();
               }}
               keyboardType="decimal-pad"
               placeholder="實收總額"
               placeholderTextColor="#c7c7cc"
+              accessibilityLabel="總金額，新台幣"
             />
           </>
         )}
@@ -414,7 +453,7 @@ export default function DividendForm({
             每股股利、股數與「同步記為收入」建立後不可修改，需要調整請刪除後重新建立。
           </Text>
         ) : (
-          <Text style={s.computed}>換算後入帳：NT$ {amountTWD.toLocaleString()}</Text>
+          <Text style={s.computed}>換算後入帳：NT$ {formatNumber(amountTWD, 2)}</Text>
         )}
         {/* FIX FOR FINDING 3 — surface the in-flight FX fetch so the user
                 knows why 儲存 is disabled, instead of it silently sending an
@@ -422,13 +461,15 @@ export default function DividendForm({
         {!isTWD && fxLoading && <Text style={s.fxHint}>正在讀取匯率…</Text>}
 
         <Text style={s.label}>入帳帳戶</Text>
-        <View style={s.bankList}>
+        <View style={s.bankList} accessibilityRole="radiogroup" accessibilityLabel="入帳帳戶">
           <Pressable
             onPress={() => {
               setBankEntryId(null);
-              setError(null);
+              edited();
             }}
             style={[s.bankChip, bankEntryId === null && s.bankChipActive]}
+            accessibilityRole="radio"
+            accessibilityState={{ selected: bankEntryId === null }}
           >
             <Text style={[s.bankChipText, bankEntryId === null && s.bankChipTextActive]}>
               不記錄
@@ -439,9 +480,11 @@ export default function DividendForm({
               key={e.id}
               onPress={() => {
                 setBankEntryId(e.id);
-                setError(null);
+                edited();
               }}
               style={[s.bankChip, bankEntryId === e.id && s.bankChipActive]}
+              accessibilityRole="radio"
+              accessibilityState={{ selected: bankEntryId === e.id }}
             >
               <Text style={[s.bankChipText, bankEntryId === e.id && s.bankChipTextActive]}>
                 {e.name}
@@ -457,8 +500,9 @@ export default function DividendForm({
               value={recordIncome}
               onValueChange={(v) => {
                 setRecordIncome(v);
-                setError(null);
+                edited();
               }}
+              accessibilityLabel="同步記為收入"
             />
           </View>
         )}
@@ -469,23 +513,29 @@ export default function DividendForm({
           value={note}
           onChangeText={(v) => {
             setNote(v);
-            setError(null);
+            edited();
           }}
           placeholder="選填"
           placeholderTextColor="#c7c7cc"
+          accessibilityLabel="備註"
         />
 
-        {error && <Text style={s.error}>{error}</Text>}
+        {error && (
+          <Text style={s.error} accessibilityLiveRegion="polite">
+            {error}
+          </Text>
+        )}
       </ScrollView>
 
       <View style={[s.actions, { paddingBottom: bottomPad }]}>
-        <Pressable onPress={onClose} style={[s.btn, s.btnGhost]}>
+        <Pressable onPress={requestClose} style={[s.btn, s.btnGhost]} accessibilityRole="button">
           <Text style={s.btnGhostText}>取消</Text>
         </Pressable>
         <Pressable
           onPress={handleSubmit}
           disabled={submitting || fxLoading}
           style={[s.btn, s.btnPrimary, (submitting || fxLoading) && s.btnDisabled]}
+          accessibilityRole="button"
         >
           <Text style={s.btnPrimaryText}>
             {submitting ? "儲存中…" : fxLoading ? "匯率讀取中…" : isEdit ? "更新" : "儲存"}
@@ -498,7 +548,7 @@ export default function DividendForm({
         date={parseISODate(payDate)}
         onConfirm={(picked) => {
           setPayDate(toISODate(picked));
-          setError(null);
+          edited();
         }}
         onClose={() => setShowDatePicker(false)}
       />

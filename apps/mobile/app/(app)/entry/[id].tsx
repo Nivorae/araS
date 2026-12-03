@@ -5,7 +5,7 @@ import {
   Animated,
   Keyboard,
   Pressable,
-  ScrollView,
+  SectionList,
   StyleSheet,
   Text,
   TextInput,
@@ -21,14 +21,23 @@ import { BankLogo } from "@/components/BankLogo";
 import { BottomSheet } from "@/components/BottomSheet";
 import { DatePickerModal } from "@/components/DatePickerModal";
 import DividendSection from "@/components/DividendSection";
+import { EntryMissing } from "@/components/EntryMissing";
 import FundPickerSheet from "@/components/FundPickerSheet";
 import { useFinanceStore } from "@/store/financeStore";
 import { useFinanceActions } from "@/hooks/useFinanceActions";
 import { useResponsive } from "@/hooks/useResponsive";
 import { useSheetBottomPadding } from "@/hooks/useSheetBottomPadding";
 import { useFocusRefresh } from "@/hooks/useFocusRefresh";
+import { useReduceMotion } from "@/hooks/useReduceMotion";
+import { confirmDiscardChanges } from "@/hooks/useConfirmDiscard";
 import { useApi, ApiError } from "@/lib/api";
-import { formatCurrency, toIntegerDigits, formatThousands } from "@/lib/format";
+import {
+  formatCurrency,
+  formatNumber,
+  formatTWDSpoken,
+  toIntegerDigits,
+  formatThousands,
+} from "@/lib/format";
 import { CATEGORIES } from "@/lib/categoryConfig";
 import { fetchFundQuote, formatNavDate, type FundSearchResult } from "@/lib/funds";
 import { fetchTwdRate } from "@/lib/fx";
@@ -42,10 +51,22 @@ import {
 } from "@/lib/stockConstants";
 const STOCK_PICKER_CATEGORIES: readonly string[] = STOCK_CATS;
 
-// Taiwan market convention: 紅漲綠跌 — gains are red, losses are green.
-const PNL_UP = "#ff3b30";
-const PNL_DOWN = "#0e9f6e";
+// Taiwan market convention: 紅漲綠跌 — gains are red, losses are green. Both
+// are the deep variants: they're small text on white rows and the #f2f2f7 page,
+// where #ff3b30 / #0e9f6e only reached about 3.5:1 (4.5:1 needed).
+const PNL_UP = "#d70015";
+const PNL_DOWN = "#047857";
 const pnlColor = (v: number) => (v >= 0 ? PNL_UP : PNL_DOWN);
+
+// A record's change on the white rows: red only when it counts against net
+// worth — money leaving an asset, or new debt. A repayment lowers a debt, so it
+// gets the same dark ink as a deposit instead of the same red as borrowing.
+const ADVERSE_TEXT = "#d70015";
+const FAVOURABLE_TEXT = "#0e1424";
+
+// How many of the newest rows slide in when the list first appears. Rows
+// further down mount later as they scroll into view, and must not slide then.
+const ENTRANCE_ROWS = 10;
 
 function getCategoryColor(t: string) {
   return CATEGORIES.find((c) => c.name === t)?.color ?? "#374254";
@@ -56,10 +77,16 @@ function getCategoryTextColor(t: string) {
 function formatDelta(d: number) {
   return `${d >= 0 ? "+" : ""}${formatCurrency(d)}`;
 }
-// formatCurrency already prefixes "NT$" via Intl — split it off so the
-// header can render "NT$" as a small corner label instead of inline.
+// The header renders "NT$" as a small corner label, so the amount itself is
+// just the digits — sign included ("-1,234", not "-$1,234 NT$"). `|| 0` keeps
+// a rounded -0 from printing as "-0".
 function formatValueDigits(amount: number) {
-  return formatCurrency(amount).replace(/^[^\d-]+/, "");
+  return formatNumber(Math.round(amount) || 0);
+}
+// VoiceOver line for a change: "增加 新台幣 1,234 元" — read from "+$1,234"
+// the zh-TW voice may say 美元, and the sign can be skipped.
+function spokenDelta(d: number) {
+  return `${d >= 0 ? "增加" : "減少"} ${formatTWDSpoken(Math.abs(d))}`;
 }
 function monthGroupLabel(iso: string) {
   const d = new Date(iso);
@@ -78,6 +105,21 @@ function groupHistoryByMonth(rows: EntryHistory[]): { key: string; rows: EntryHi
   return groups;
 }
 const buildYfSymbol = _buildYfSymbol;
+
+// The edit sheet's fields for a record, as strings: what opening the sheet fills
+// in, and what "nothing changed" means when it is closed.
+function historyFormValues(h: EntryHistory) {
+  return {
+    note: h.note ?? "",
+    // The local date, as the list shows it. `createdAt.split("T")[0]` is the UTC
+    // date: a day early for anything recorded between 00:00 and 07:59 in Taiwan.
+    date: toISODate(new Date(h.createdAt)),
+    // 變動金額 is integer-only — round away any stored decimal remainder.
+    delta: toIntegerDigits(String(Math.round(h.delta))),
+    units: h.units != null ? String(h.units) : "",
+    pricePerShare: h.pricePerShare != null ? String(h.pricePerShare) : "",
+  };
+}
 
 // Stable empty reference for entries with no cached history yet, so `history`
 // keeps one identity across renders and the useMemo hooks below stay valid.
@@ -130,6 +172,8 @@ function HistoryRow({
   index,
   color,
   categoryTextColor,
+  animate,
+  onEntered,
 }: {
   h: EntryHistory;
   isLiability: boolean;
@@ -138,6 +182,9 @@ function HistoryRow({
   index: number;
   color: string;
   categoryTextColor: string;
+  /** Slide in on mount. Off with Reduce Motion, below the first rows, and on a remount. */
+  animate: boolean;
+  onEntered: (id: string) => void;
 }) {
   const hasUnits = h.units != null && h.units > 0;
   const recordPnL = hasUnits && currentPrice != null ? h.units! * currentPrice - h.delta : null;
@@ -147,24 +194,37 @@ function HistoryRow({
   // hardcoding white, or the text disappears against the light block.
   const isLightCat = categoryTextColor.toLowerCase() === "#1c1c1e";
   const needsDarkText = isOutlined || isLightCat;
-  const deltaColor = needsDarkText
-    ? h.delta >= 0
-      ? isLiability
-        ? "#ff3b30"
-        : "#0e1424"
-      : "#ff3b30"
-    : "#ffffff";
+  const adverse = isLiability ? h.delta > 0 : h.delta < 0;
+  const deltaColor = needsDarkText ? (adverse ? ADVERSE_TEXT : FAVOURABLE_TEXT) : "#ffffff";
   const date = new Date(h.createdAt);
   const month = String(date.getMonth() + 1).padStart(2, "0");
   const day = String(date.getDate()).padStart(2, "0");
   const titleColor = needsDarkText ? "#1c1c1e" : "#ffffff";
   const metaColor = needsDarkText ? "#8e8e93" : "rgba(255,255,255,0.85)";
+  // On a solid category block red/green text has no contrast (about 1.3:1 on
+  // the 投資 slate), so there the +/− sign carries the direction instead.
+  const pnlTextColor = (v: number) => (needsDarkText ? pnlColor(v) : "#ffffff");
+  const title = h.note ?? (h.delta >= 0 ? "新增" : "調整");
+  const a11yLabel = [
+    `${date.getMonth() + 1}月${date.getDate()}日`,
+    title,
+    spokenDelta(h.delta),
+    `餘額 ${formatTWDSpoken(h.balance)}`,
+    hasUnits ? `${formatNumber(h.units!, 4)} 股` : null,
+    recordPnL != null
+      ? `${recordPnL >= 0 ? "獲利" : "虧損"} ${formatTWDSpoken(Math.abs(recordPnL))}`
+      : null,
+  ]
+    .filter(Boolean)
+    .join("，");
 
   // 進場動畫：左邊色塊從畫面左側滑入，右邊色塊從畫面右側滑入，各自只在
   // mount 時跑一次。
-  const slideX = useRef(new Animated.Value(isOutlined ? 80 : -80)).current;
-  const fade = useRef(new Animated.Value(0)).current;
+  const slideX = useRef(new Animated.Value(animate ? (isOutlined ? 80 : -80) : 0)).current;
+  const fade = useRef(new Animated.Value(animate ? 0 : 1)).current;
   useEffect(() => {
+    onEntered(h.id);
+    if (!animate) return;
     Animated.parallel([
       Animated.spring(slideX, {
         toValue: 0,
@@ -191,15 +251,15 @@ function HistoryRow({
   const contentBlock = (
     <View style={s.rowContent}>
       <Text style={[s.rowTitle, { color: titleColor }]} numberOfLines={1}>
-        {h.note ?? (h.delta >= 0 ? "新增" : "調整")}
+        {title}
       </Text>
       <Text style={[s.rowDelta, { color: deltaColor }]}>{formatDelta(h.delta)}</Text>
       <Text style={[s.rowMeta, { color: metaColor }]}>餘額 {formatCurrency(h.balance)}</Text>
       {hasUnits && (
-        <Text style={[s.rowMeta, { color: metaColor }]}>{h.units!.toLocaleString()} 股</Text>
+        <Text style={[s.rowMeta, { color: metaColor }]}>{formatNumber(h.units!, 4)} 股</Text>
       )}
       {recordPnL != null && (
-        <Text style={[s.rowMeta, { color: pnlColor(recordPnL) }]}>
+        <Text style={[s.rowMeta, { color: pnlTextColor(recordPnL) }]}>
           盈虧 {formatDelta(recordPnL)}
         </Text>
       )}
@@ -211,6 +271,9 @@ function HistoryRow({
       <TouchableOpacity
         onPress={onPress}
         activeOpacity={0.7}
+        accessibilityRole="button"
+        accessibilityLabel={a11yLabel}
+        accessibilityHint="編輯這筆記錄"
         style={[
           s.historyRow,
           isOutlined
@@ -285,6 +348,41 @@ export default function EntryDetailScreen() {
   const [editDeleting, setEditDeleting] = useState(false);
   const [confirmDeleteHistory, setConfirmDeleteHistory] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
+  // Set while this screen deletes its own entry: the store drops the entry a
+  // moment before the screen pops, and that gap must not read as "not found".
+  const deletingSelf = useRef(false);
+
+  const editInitial = useMemo(
+    () => (editingHistory ? historyFormValues(editingHistory) : null),
+    [editingHistory]
+  );
+  const editDirty =
+    editInitial != null &&
+    (editNote !== editInitial.note ||
+      editDate !== editInitial.date ||
+      editDelta !== editInitial.delta ||
+      editUnits !== editInitial.units ||
+      editPricePerShare !== editInitial.pricePerShare);
+  // parseInt covers both an emptied field and a lone "-".
+  const editDeltaValid = !isNaN(parseInt(editDelta, 10));
+  const editValid = !!editDate && editDeltaValid;
+  const closeEditSheet = () => setEditingHistory(null);
+  // 取消 is a deliberate choice; a swipe or escape gesture may not be, so with
+  // edits in the sheet those ask first (and the backdrop stops closing it).
+  const requestCloseEditSheet = () =>
+    editDirty ? confirmDiscardChanges(closeEditSheet) : closeEditSheet();
+
+  const reduceMotion = useReduceMotion();
+  // Rows that have already played (or skipped) their entrance. The list is
+  // virtualized, so a row scrolled away and back mounts again — it must not
+  // slide in a second time.
+  const enteredRows = useRef(new Set<string>()).current;
+  const markEntered = useCallback(
+    (rowId: string) => {
+      enteredRows.add(rowId);
+    },
+    [enteredRows]
+  );
 
   const isStockEntry =
     !!entry && STOCK_PICKER_CATEGORIES.includes(entry.subCategory) && !!entry.stockCode;
@@ -433,24 +531,32 @@ export default function EntryDetailScreen() {
   const totalPnLPct = totalCost > 0 && totalPnL != null ? (totalPnL / totalCost) * 100 : null;
 
   // Rebuilding every month-group on each modal keystroke re-rendered the whole list.
-  const historyGroups = useMemo(() => groupHistoryByMonth(history), [history]);
+  // `start` is the section's first row's position in the whole list, so a row
+  // knows whether it is among the first few (the only ones that slide in).
+  const historySections = useMemo(() => {
+    let start = 0;
+    return groupHistoryByMonth(history).map((group) => {
+      const section = { key: group.key, data: group.rows, start };
+      start += group.rows.length;
+      return section;
+    });
+  }, [history]);
 
   function openEdit(h: EntryHistory) {
-    setEditNote(h.note ?? "");
-    // The local date, as the list shows it. `createdAt.split("T")[0]` is the UTC
-    // date: a day early for anything recorded between 00:00 and 07:59 in Taiwan.
-    setEditDate(toISODate(new Date(h.createdAt)));
-    // 變動金額 is integer-only — round away any stored decimal remainder.
-    setEditDelta(toIntegerDigits(String(Math.round(h.delta))));
-    setEditUnits(h.units != null ? String(h.units) : "");
-    setEditPricePerShare(h.pricePerShare != null ? String(h.pricePerShare) : "");
+    const values = historyFormValues(h);
+    setEditNote(values.note);
+    setEditDate(values.date);
+    setEditDelta(values.delta);
+    setEditUnits(values.units);
+    setEditPricePerShare(values.pricePerShare);
     setConfirmDeleteHistory(false);
     setEditingHistory(h);
   }
 
   async function handleSave() {
     if (!editingHistory || !id) return;
-    if (!editDate || !editDelta || isNaN(parseInt(editDelta, 10))) return;
+    // The button is disabled while this holds, so it's only a backstop.
+    if (!editValid) return;
     // Only what the user actually changed is sent, so a note-only edit leaves the
     // record where it was. Re-sending the untouched date re-stamped the row at
     // that day's UTC midnight, which could reorder it among the day's records;
@@ -521,11 +627,13 @@ export default function EntryDetailScreen() {
         style: "destructive",
         onPress: async () => {
           setIsDeleting(true);
+          deletingSelf.current = true;
           try {
             // `deleteEntry` already treats 404 (already gone) as success.
             await deleteEntry(id!);
             router.back();
           } catch (e) {
+            deletingSelf.current = false;
             reportUnexpectedError(e, "entry.delete");
           } finally {
             setIsDeleting(false);
@@ -536,23 +644,27 @@ export default function EntryDetailScreen() {
   }
 
   if (!entry) {
-    return (
-      <SafeAreaView style={[s.root, s.center]}>
-        <ActivityIndicator color="#374254" />
-      </SafeAreaView>
-    );
+    // Mid-way through our own delete the screen is already sliding away.
+    if (deletingSelf.current) return <View style={s.root} />;
+    return <EntryMissing />;
   }
 
   const color = getCategoryColor(entry.topCategory);
   const categoryTextColor = getCategoryTextColor(entry.topCategory);
   const isLiability = entry.topCategory === "負債";
   const isWhiteCat = color.toUpperCase() === "#FFFFFF";
+  const shownValue = hasQuote && currentMarketValue != null ? currentMarketValue : entry.value;
 
   return (
     <View style={s.root}>
       <SafeAreaView edges={["top"]} style={{ backgroundColor: "#f2f2f7" }}>
         <View style={s.header}>
-          <TouchableOpacity onPress={() => router.back()} style={s.iconBtn}>
+          <TouchableOpacity
+            onPress={() => router.back()}
+            style={s.iconBtn}
+            accessibilityRole="button"
+            accessibilityLabel="返回"
+          >
             <ArrowLeft size={18} color="#1c1c1e" />
           </TouchableOpacity>
           <View style={s.headerActions}>
@@ -564,6 +676,8 @@ export default function EntryDetailScreen() {
                 router.push(`/entry/${id}/edit?mode=add`)
               }
               style={s.iconBtn}
+              accessibilityRole="button"
+              accessibilityLabel="新增記錄"
             >
               <Plus size={18} color="#1c1c1e" />
             </TouchableOpacity>
@@ -571,14 +685,28 @@ export default function EntryDetailScreen() {
               <TouchableOpacity
                 onPress={() => router.push(`/entry/${id}/transfer`)}
                 style={s.iconBtn}
+                accessibilityRole="button"
+                accessibilityLabel="轉帳"
               >
                 <ArrowLeftRight size={16} color="#1c1c1e" />
               </TouchableOpacity>
             )}
-            <TouchableOpacity onPress={() => router.push(`/entry/${id}/edit`)} style={s.iconBtn}>
+            <TouchableOpacity
+              onPress={() => router.push(`/entry/${id}/edit`)}
+              style={s.iconBtn}
+              accessibilityRole="button"
+              accessibilityLabel="編輯"
+            >
               <Pencil size={16} color="#1c1c1e" />
             </TouchableOpacity>
-            <TouchableOpacity onPress={confirmDeleteEntry} style={s.iconBtn} disabled={isDeleting}>
+            <TouchableOpacity
+              onPress={confirmDeleteEntry}
+              style={s.iconBtn}
+              disabled={isDeleting}
+              accessibilityRole="button"
+              accessibilityLabel="刪除"
+              accessibilityState={{ disabled: isDeleting }}
+            >
               {isDeleting ? (
                 <ActivityIndicator size="small" color="#ff3b30" />
               ) : (
@@ -589,140 +717,160 @@ export default function EntryDetailScreen() {
         </View>
       </SafeAreaView>
 
-      <ScrollView
+      {/* Virtualized: an entry with years of records used to render every row
+          (and run every row's entrance animation) at once. */}
+      <SectionList
         style={{ flex: 1 }}
         contentContainerStyle={[
           { paddingBottom: 40 },
           isTablet && { width: contentWidth, alignSelf: "center" },
         ]}
-      >
-        {/* Entry info */}
-        <View style={s.infoSection}>
-          <View style={s.titleRow}>
-            {/* A chosen bank icon (金融卡) leads the title when set. */}
-            {entry.bankCode && <BankLogo code={entry.bankCode} name={entry.name} size={20} />}
-            <Text style={s.entryName}>{entry.name}</Text>
-            <View style={[s.badge, { backgroundColor: isWhiteCat ? "#1c1c1e" : color + "20" }]}>
-              <Text style={[s.badgeText, { color: isWhiteCat ? "#ffffff" : color }]}>
-                {entry.subCategory}
-              </Text>
-            </View>
-            {entry.stockCode && (
-              <View style={s.badgeNeutral}>
-                <Text style={s.badgeNeutralText}>{entry.stockCode}</Text>
-              </View>
-            )}
-          </View>
-          <View style={s.valueRow}>
-            <Text style={s.entryValue}>
-              {formatValueDigits(
-                hasQuote && currentMarketValue != null ? currentMarketValue : entry.value
-              )}
-            </Text>
-            <Text style={s.currencyLabel}>NT$</Text>
-          </View>
-          {/* 市值還在抓（股票/基金報價未到）時給一個提示，別讓成本價安靜地
-              停在畫面上看起來像是最終數字。 */}
-          {hasQuote &&
-            currentMarketValue == null &&
-            (isFundEntry ? fundLoading : stockPriceLoading) && (
-              <View style={s.quoteLoadingRow}>
-                <ActivityIndicator size="small" color="#8e8e93" />
-                <Text style={s.quoteLoadingText}>更新市值中…</Text>
-              </View>
-            )}
-          {hasQuote && currentMarketValue != null && (
-            <Text style={s.costLabel}>成本 {formatCurrency(entry.value)}</Text>
-          )}
-          {hasQuote && currentPrice != null && (
-            <View style={s.pnlRow}>
-              <Text style={s.priceLabel}>
-                {isFundEntry ? `淨值 (${navDate ? formatNavDate(navDate) : "—"})` : "當日股價"}{" "}
-                {currentPriceCurrency ? `${currentPriceCurrency} ` : ""}
-                {currentPrice.toLocaleString("zh-TW", { maximumFractionDigits: 4 })}
-              </Text>
-              {totalPnL != null && (
-                <Text style={[s.pnlText, { color: pnlColor(totalPnL) }]}>
-                  {formatDelta(totalPnL)}
-                  {totalPnLPct != null
-                    ? ` (${totalPnL >= 0 ? "+" : ""}${totalPnLPct.toFixed(2)}%)`
-                    : ""}
-                </Text>
-              )}
-            </View>
-          )}
-          {isFundEntry && (
-            <Pressable
-              onPress={() =>
-                entry.stockCode ? void loadFundQuote(entry.stockCode) : setFundPickerOpen(true)
-              }
-              disabled={fundLoading}
-              style={({ pressed }) => [
-                s.navButton,
-                { opacity: fundLoading ? 0.6 : pressed ? 0.85 : 1 },
-              ]}
-            >
-              {fundLoading ? (
-                <ActivityIndicator size="small" color="#ffffff" />
-              ) : (
-                <Text style={s.navButtonLabel}>{entry.stockCode ? "更新淨值" : "獲取淨值"}</Text>
-              )}
-            </Pressable>
-          )}
-          {/* 綁錯基金是使用者自己看得出來的（名稱對不上），所以留一個換一檔的
-              入口，不用回編輯頁重打名稱。 */}
-          {isFundEntry && entry.stockCode ? (
-            <Pressable onPress={() => setFundPickerOpen(true)} hitSlop={8}>
-              <Text style={s.navRebind}>重新選擇基金</Text>
-            </Pressable>
-          ) : null}
-        </View>
-
-        {isStockEntry && entry.stockCode && (
-          <DividendSection
-            entryId={entry.id}
-            entryName={entry.name}
-            subCategory={entry.subCategory}
-            stockCode={entry.stockCode}
-            currentShares={history.reduce((sum, h) => sum + (h.units ?? 0), 0) || null}
-            costBasis={history.reduce((sum, h) => sum + h.delta, 0)}
+        sections={historySections}
+        keyExtractor={(h) => h.id}
+        stickySectionHeadersEnabled={false}
+        renderSectionHeader={({ section }) => (
+          <Text style={s.historyGroupLabel}>{section.key}</Text>
+        )}
+        renderSectionFooter={() => <View style={s.historyGroupGap} />}
+        renderItem={({ item, index, section }) => (
+          <HistoryRow
+            h={item}
+            isLiability={isLiability}
+            currentPrice={currentPriceTWD}
+            onPress={() => openEdit(item)}
+            index={index}
             color={color}
             categoryTextColor={categoryTextColor}
+            animate={
+              !reduceMotion && section.start + index < ENTRANCE_ROWS && !enteredRows.has(item.id)
+            }
+            onEntered={markEntered}
           />
         )}
-
-        {/* History */}
-        <View style={s.historySection}>
-          <Text style={s.historySectionTitle}>交易記錄</Text>
-          {/* Show cached records while a background refetch runs; only show the
-              loading text on the very first load when nothing is cached yet. */}
-          {historyLoading && history.length === 0 ? (
-            <Text style={s.historyEmpty}>載入中...</Text>
-          ) : history.length === 0 ? (
-            <Text style={s.historyEmpty}>尚無記錄</Text>
-          ) : (
-            historyGroups.map((group) => (
-              <View key={group.key} style={s.historyGroup}>
-                <Text style={s.historyGroupLabel}>{group.key}</Text>
-                <View style={s.historyList}>
-                  {group.rows.map((h, i) => (
-                    <HistoryRow
-                      key={h.id}
-                      h={h}
-                      isLiability={isLiability}
-                      currentPrice={currentPriceTWD}
-                      onPress={() => openEdit(h)}
-                      index={i}
-                      color={color}
-                      categoryTextColor={categoryTextColor}
-                    />
-                  ))}
+        // Cached records stay on screen while a background refetch runs; the
+        // loading text is only for the very first load, when nothing is cached.
+        ListEmptyComponent={
+          <Text style={s.historyEmpty}>{historyLoading ? "載入中..." : "尚無記錄"}</Text>
+        }
+        ListHeaderComponent={
+          <>
+            {/* Entry info */}
+            <View style={s.infoSection}>
+              <View style={s.titleRow}>
+                {/* A chosen bank icon (金融卡) leads the title when set. */}
+                {entry.bankCode && <BankLogo code={entry.bankCode} name={entry.name} size={20} />}
+                <Text style={s.entryName}>{entry.name}</Text>
+                <View style={[s.badge, { backgroundColor: isWhiteCat ? "#1c1c1e" : color + "20" }]}>
+                  <Text style={[s.badgeText, { color: isWhiteCat ? "#ffffff" : color }]}>
+                    {entry.subCategory}
+                  </Text>
                 </View>
+                {entry.stockCode && (
+                  <View style={s.badgeNeutral}>
+                    <Text style={s.badgeNeutralText}>{entry.stockCode}</Text>
+                  </View>
+                )}
               </View>
-            ))
-          )}
-        </View>
-      </ScrollView>
+              {/* One element for VoiceOver: "新台幣 1,234 元", not "1,234" then "NT$".
+                  A large amount (or larger text) shrinks to one line instead of
+                  wrapping mid-number. */}
+              <View style={s.valueRow} accessible accessibilityLabel={formatTWDSpoken(shownValue)}>
+                <Text
+                  style={s.entryValue}
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.5}
+                  maxFontSizeMultiplier={1.3}
+                >
+                  {formatValueDigits(shownValue)}
+                </Text>
+                <Text style={s.currencyLabel} maxFontSizeMultiplier={1.3}>
+                  NT$
+                </Text>
+              </View>
+              {/* 市值還在抓（股票/基金報價未到）時給一個提示，別讓成本價安靜地
+                  停在畫面上看起來像是最終數字。 */}
+              {hasQuote &&
+                currentMarketValue == null &&
+                (isFundEntry ? fundLoading : stockPriceLoading) && (
+                  <View style={s.quoteLoadingRow}>
+                    <ActivityIndicator size="small" color="#8e8e93" />
+                    <Text style={s.quoteLoadingText}>更新市值中…</Text>
+                  </View>
+                )}
+              {hasQuote && currentMarketValue != null && (
+                <Text style={s.costLabel}>成本 {formatCurrency(entry.value)}</Text>
+              )}
+              {hasQuote && currentPrice != null && (
+                <View style={s.pnlRow}>
+                  <Text style={s.priceLabel}>
+                    {isFundEntry ? `淨值 (${navDate ? formatNavDate(navDate) : "—"})` : "當日股價"}{" "}
+                    {currentPriceCurrency ? `${currentPriceCurrency} ` : ""}
+                    {formatNumber(currentPrice, 4)}
+                  </Text>
+                  {totalPnL != null && (
+                    <Text style={[s.pnlText, { color: pnlColor(totalPnL) }]}>
+                      {formatDelta(totalPnL)}
+                      {totalPnLPct != null
+                        ? ` (${totalPnL >= 0 ? "+" : ""}${totalPnLPct.toFixed(2)}%)`
+                        : ""}
+                    </Text>
+                  )}
+                </View>
+              )}
+              {isFundEntry && (
+                <Pressable
+                  onPress={() =>
+                    entry.stockCode ? void loadFundQuote(entry.stockCode) : setFundPickerOpen(true)
+                  }
+                  disabled={fundLoading}
+                  accessibilityRole="button"
+                  accessibilityLabel={entry.stockCode ? "更新淨值" : "獲取淨值"}
+                  accessibilityState={{ disabled: fundLoading }}
+                  style={({ pressed }) => [
+                    s.navButton,
+                    { opacity: fundLoading ? 0.6 : pressed ? 0.85 : 1 },
+                  ]}
+                >
+                  {fundLoading ? (
+                    <ActivityIndicator size="small" color="#ffffff" />
+                  ) : (
+                    <Text style={s.navButtonLabel}>
+                      {entry.stockCode ? "更新淨值" : "獲取淨值"}
+                    </Text>
+                  )}
+                </Pressable>
+              )}
+              {/* 綁錯基金是使用者自己看得出來的（名稱對不上），所以留一個換一檔的
+                  入口，不用回編輯頁重打名稱。 */}
+              {isFundEntry && entry.stockCode ? (
+                <Pressable
+                  onPress={() => setFundPickerOpen(true)}
+                  hitSlop={8}
+                  accessibilityRole="button"
+                >
+                  <Text style={s.navRebind}>重新選擇基金</Text>
+                </Pressable>
+              ) : null}
+            </View>
+
+            {isStockEntry && entry.stockCode && (
+              <DividendSection
+                entryId={entry.id}
+                entryName={entry.name}
+                subCategory={entry.subCategory}
+                stockCode={entry.stockCode}
+                currentShares={history.reduce((sum, h) => sum + (h.units ?? 0), 0) || null}
+                costBasis={history.reduce((sum, h) => sum + h.delta, 0)}
+                color={color}
+                categoryTextColor={categoryTextColor}
+              />
+            )}
+
+            <Text style={s.historySectionTitle}>交易記錄</Text>
+          </>
+        }
+      />
 
       <FundPickerSheet
         visible={fundPickerOpen}
@@ -734,11 +882,14 @@ export default function EntryDetailScreen() {
       {/* ── Edit History Modal ──────────────────────────────────────────── */}
       <BottomSheet
         visible={!!editingHistory}
-        onClose={() => setEditingHistory(null)}
+        onClose={requestCloseEditSheet}
+        dismissOnBackdrop={!editDirty}
         sheetStyle={[s.modalSheet, { paddingBottom: sheetBottomPad }]}
       >
         <View style={s.modalHandle} />
-        <Text style={s.modalTitle}>編輯記錄</Text>
+        <Text style={s.modalTitle} accessibilityRole="header">
+          編輯記錄
+        </Text>
 
         <View style={s.formCard}>
           <View style={s.formDivider} />
@@ -753,6 +904,8 @@ export default function EntryDetailScreen() {
                 setShowEditDatePicker(true);
               }}
               activeOpacity={0.7}
+              accessibilityRole="button"
+              accessibilityLabel={`日期，${formatDisplayDate(editDate)}`}
             >
               <Text style={s.formDateText}>{formatDisplayDate(editDate)}</Text>
               <Calendar size={16} color="#8e8e93" />
@@ -761,15 +914,23 @@ export default function EntryDetailScreen() {
           <View style={s.formDivider} />
           <View style={s.formRow}>
             <Text style={s.formLabel}>變動金額</Text>
+            {/* Not "numeric": on iOS that is the decimal pad, which has no "-" key,
+                so a negative change (money out) could only be pasted in. */}
             <TextInput
               value={formatThousands(editDelta)}
               onChangeText={(t) => setEditDelta(toIntegerDigits(t))}
-              keyboardType="numeric"
+              keyboardType="numbers-and-punctuation"
               placeholder="0"
               placeholderTextColor="#c7c7cc"
+              accessibilityLabel="變動金額"
               style={[s.formInput, { fontWeight: "600" }]}
             />
           </View>
+          {!editDeltaValid && (
+            <Text style={s.formError} accessibilityLiveRegion="polite">
+              請輸入變動金額
+            </Text>
+          )}
           {isStockEntry && (
             <>
               <View style={s.formDivider} />
@@ -781,6 +942,7 @@ export default function EntryDetailScreen() {
                   keyboardType="numeric"
                   placeholder="0"
                   placeholderTextColor="#c7c7cc"
+                  accessibilityLabel="持有股數"
                   style={s.formInput}
                 />
               </View>
@@ -793,6 +955,7 @@ export default function EntryDetailScreen() {
                   keyboardType="decimal-pad"
                   placeholder="0"
                   placeholderTextColor="#c7c7cc"
+                  accessibilityLabel="單股成交價"
                   style={s.formInput}
                 />
               </View>
@@ -806,6 +969,7 @@ export default function EntryDetailScreen() {
               placeholder="選填（最多 10 字）"
               placeholderTextColor="#c7c7cc"
               maxLength={10}
+              accessibilityLabel="備註"
               style={s.formInput}
             />
           </View>
@@ -813,16 +977,21 @@ export default function EntryDetailScreen() {
 
         <View style={s.modalBtns}>
           <TouchableOpacity
-            onPress={() => setEditingHistory(null)}
+            onPress={closeEditSheet}
             disabled={editSaving || editDeleting}
+            accessibilityRole="button"
+            accessibilityState={{ disabled: editSaving || editDeleting }}
             style={[s.cancelBtn, (editSaving || editDeleting) && s.disabledBtn]}
           >
             <Text style={s.cancelBtnText}>取消</Text>
           </TouchableOpacity>
           <TouchableOpacity
             onPress={handleSave}
-            disabled={editSaving || editDeleting}
-            style={[s.saveBtn, (editSaving || editDeleting) && s.disabledBtn]}
+            disabled={editSaving || editDeleting || !editValid}
+            accessibilityRole="button"
+            accessibilityLabel="儲存"
+            accessibilityState={{ disabled: editSaving || editDeleting || !editValid }}
+            style={[s.saveBtn, (editSaving || editDeleting || !editValid) && s.disabledBtn]}
           >
             {editSaving ? (
               <ActivityIndicator size="small" color="#fff" />
@@ -836,6 +1005,8 @@ export default function EntryDetailScreen() {
           <TouchableOpacity
             onPress={() => setConfirmDeleteHistory(true)}
             disabled={editSaving || editDeleting}
+            accessibilityRole="button"
+            accessibilityState={{ disabled: editSaving || editDeleting }}
             style={[s.deleteOutlineBtn, (editSaving || editDeleting) && s.disabledBtn]}
           >
             <Trash2 size={16} color="#ff3b30" />
@@ -845,6 +1016,9 @@ export default function EntryDetailScreen() {
           <TouchableOpacity
             onPress={handleDeleteHistoryRecord}
             disabled={editSaving || editDeleting}
+            accessibilityRole="button"
+            accessibilityLabel="確認刪除"
+            accessibilityState={{ disabled: editSaving || editDeleting }}
             style={[s.deleteFilledBtn, (editSaving || editDeleting) && s.disabledBtn]}
           >
             {editDeleting ? (
@@ -887,7 +1061,6 @@ const s = StyleSheet.create({
     textDecorationLine: "underline",
   },
   root: { flex: 1, backgroundColor: "#f2f2f7" },
-  center: { alignItems: "center", justifyContent: "center" },
 
   header: {
     flexDirection: "row",
@@ -923,8 +1096,16 @@ const s = StyleSheet.create({
     backgroundColor: "#f2f2f7",
   },
   badgeNeutralText: { fontSize: 12, fontWeight: "600", color: "#8e8e93" },
-  valueRow: { flexDirection: "row", alignItems: "flex-end", gap: 4 },
-  entryValue: { fontSize: 48, fontWeight: "800", color: "#1c1c1e", letterSpacing: -1 },
+  // maxWidth gives the row a width to shrink within: without it Yoga sizes a
+  // content-width row to its content, and adjustsFontSizeToFit never kicks in.
+  valueRow: { flexDirection: "row", alignItems: "flex-end", gap: 4, maxWidth: "100%" },
+  entryValue: {
+    flexShrink: 1,
+    fontSize: 48,
+    fontWeight: "800",
+    color: "#1c1c1e",
+    letterSpacing: -1,
+  },
   currencyLabel: { fontSize: 15, fontWeight: "600", color: "#8e8e93", marginBottom: 8 },
   quoteLoadingRow: { flexDirection: "row", alignItems: "center", gap: 6, marginTop: 4 },
   quoteLoadingText: { fontSize: 13, color: "#8e8e93" },
@@ -939,7 +1120,6 @@ const s = StyleSheet.create({
   priceLabel: { fontSize: 13, color: "#8e8e93" },
   pnlText: { fontSize: 14, fontWeight: "600" },
 
-  historySection: { paddingHorizontal: 0 },
   historySectionTitle: {
     fontSize: 15,
     fontWeight: "600",
@@ -948,7 +1128,7 @@ const s = StyleSheet.create({
     marginTop: 24,
     marginBottom: 24,
   },
-  historyGroup: { marginBottom: 16 },
+  historyGroupGap: { height: 16 },
   historyGroupLabel: {
     fontSize: 12,
     fontWeight: "600",
@@ -957,7 +1137,6 @@ const s = StyleSheet.create({
     paddingHorizontal: 20,
   },
   historyEmpty: { textAlign: "center", fontSize: 14, color: "#c7c7cc", paddingVertical: 32 },
-  historyList: { gap: 0 },
   historyRow: {
     width: "78%",
     flexDirection: "row",
@@ -1030,6 +1209,7 @@ const s = StyleSheet.create({
     marginLeft: 16,
   },
   formDateText: { fontSize: 15, color: "#1c1c1e" },
+  formError: { fontSize: 13, color: "#d70015", paddingHorizontal: 16, paddingBottom: 10 },
   formDivider: {
     height: StyleSheet.hairlineWidth,
     backgroundColor: "rgba(255,255,255,0.7)",

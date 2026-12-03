@@ -16,7 +16,9 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import { Calculator, Calendar, Check, ChevronLeft, ChevronRight } from "lucide-react-native";
 import { BankLogo } from "./BankLogo";
+import { useConfirmDiscardOnLeave } from "@/hooks/useConfirmDiscard";
 import { useFinanceActions } from "@/hooks/useFinanceActions";
+import { useKeyboardAvoidingOffset } from "@/hooks/useKeyboardAvoidingOffset";
 import { useResponsive } from "@/hooks/useResponsive";
 import { useFinanceStore } from "@/store/financeStore";
 import { useApi, ApiError } from "@/lib/api";
@@ -34,7 +36,7 @@ import { BankPickerModal, BANKS, type BankItem } from "./BankPickerModal";
 import { LoanFormFields, type LoanFormValues } from "./LoanFormFields";
 import { DatePickerModal } from "./DatePickerModal";
 import { parseISODate, toISODate, todayISO, formatDisplayDate } from "@/lib/date";
-import { formatCurrency } from "@/lib/format";
+import { formatCurrency, formatNumber, formatTWDSpoken } from "@/lib/format";
 import { fetchTwdRate } from "@/lib/fx";
 import { PAYWALL_SOURCES, trackRecordCreated } from "@/lib/analytics";
 import type { RepaymentType } from "@repo/shared";
@@ -430,6 +432,28 @@ export function EntryForm({
     }
   };
 
+  // ── Unsaved changes ───────────────────────────────────────────────────────────
+  // Everything typed or picked here, against what the screen opened with; while
+  // it differs, leaving asks first. An existing entry's 納入圖表 switch saves on
+  // its own, so it only counts for a new entry.
+  const formSnapshot = JSON.stringify([
+    name,
+    note,
+    date,
+    balance,
+    units,
+    amountStr,
+    isPriceManual ? manualPriceStr : null,
+    selectedStock?.code ?? null,
+    selectedBank?.code ?? null,
+    loanValues,
+    isEdit ? null : includeInChart,
+  ]);
+  const initialSnapshot = useRef(formSnapshot).current;
+  const allowLeave = useConfirmDiscardOnLeave(formSnapshot !== initialSnapshot && !submitting);
+
+  const keyboardOffset = useKeyboardAvoidingOffset();
+
   // ── Submit ────────────────────────────────────────────────────────────────────
   const handleSubmit = async () => {
     // Without its loan record an edit would fall through to the create branch
@@ -543,6 +567,8 @@ export function EntryForm({
           void trackRecordCreated(topCategory);
         }
       }
+      // Saved: the edits are no longer at risk, so the way out shouldn't ask.
+      allowLeave();
       onSaved();
     } catch (e) {
       if (e instanceof ApiError && e.code === "ENTRY_LIMIT_REACHED") {
@@ -584,8 +610,12 @@ export function EntryForm({
   const amountIsAdverse = addRecord ? isDecreaseRecord !== isLiability : isLiability;
 
   return (
-    <SafeAreaView style={s.root}>
-      <KeyboardAvoidingView style={s.flex} behavior={Platform.OS === "ios" ? "padding" : "height"}>
+    <SafeAreaView style={s.root} ref={keyboardOffset.ref} onLayout={keyboardOffset.onLayout}>
+      <KeyboardAvoidingView
+        style={s.flex}
+        behavior={Platform.OS === "ios" ? "padding" : "height"}
+        keyboardVerticalOffset={keyboardOffset.offset}
+      >
         <ScrollView
           style={s.flex}
           contentContainerStyle={[
@@ -601,10 +631,12 @@ export function EntryForm({
               onPress={onBack}
               style={s.navCircle}
               hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              accessibilityRole="button"
+              accessibilityLabel="返回"
             >
               <ChevronLeft size={20} color="#1c1c1e" />
             </TouchableOpacity>
-            <Text style={s.titleText}>
+            <Text style={s.titleText} accessibilityRole="header">
               {addRecord ? "新增記錄" : editBasicInfoOnly ? "編輯帳戶" : "帳戶"}
             </Text>
             {/* Subcategory badge — same row as back/title, pinned far right. */}
@@ -621,14 +653,22 @@ export function EntryForm({
                 {finalName}
               </Text>
               {finalValue !== null && (
-                <Text style={s.previewAmount}>{formatCurrency(finalValue)}</Text>
+                // One line that shrinks, rather than a big total wrapping mid-number.
+                <Text
+                  style={s.previewAmount}
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.5}
+                  maxFontSizeMultiplier={1.3}
+                  accessibilityLabel={formatTWDSpoken(finalValue)}
+                >
+                  {formatCurrency(finalValue)}
+                </Text>
               )}
               {hasStockPicker && (
                 <Text style={s.previewMeta}>
                   {`${isCrypto ? "幣價" : "股價"} ${formatCurrency(priceTWD)} · ${getUnitsLabel(subCategory)} ${
-                    derivedUnits > 0
-                      ? derivedUnits.toLocaleString("zh-TW", { maximumFractionDigits: 4 })
-                      : "--"
+                    derivedUnits > 0 ? formatNumber(derivedUnits, 4) : "--"
                   }`}
                 </Text>
               )}
@@ -648,13 +688,18 @@ export function EntryForm({
                 disabled={submitting}
                 style={[s.previewSaveBtn, { opacity: submitting ? 0.4 : 1 }]}
                 hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                accessibilityRole="button"
+                accessibilityLabel={isEdit && !addRecord ? "儲存" : "新增"}
+                accessibilityState={{ disabled: submitting }}
               >
                 {submitting ? (
                   <ActivityIndicator size="small" color="#ffffff" />
                 ) : (
                   // 編輯（基本資料，或貸款條件與餘額）時沒有新增任何東西，寫「新增」
                   // 會讓人以為這頁不用存、開關切了就生效，按返回就把改動丟掉了。
-                  <Text style={s.previewSaveText}>{isEdit && !addRecord ? "儲存" : "新增"}</Text>
+                  <Text style={s.previewSaveText} maxFontSizeMultiplier={1.3}>
+                    {isEdit && !addRecord ? "儲存" : "新增"}
+                  </Text>
                 )}
               </TouchableOpacity>
             </View>
@@ -685,6 +730,7 @@ export function EntryForm({
                       trackColor={{ false: "#e5e5ea", true: "#66788E" }}
                       thumbColor="#ffffff"
                       ios_backgroundColor="#e5e5ea"
+                      accessibilityLabel="納入圖表"
                     />
                   </View>
                 </>
@@ -698,6 +744,8 @@ export function EntryForm({
                         disabled={stockLocked}
                         style={[s.row, { opacity: stockLocked ? 0.6 : 1 }]}
                         activeOpacity={0.7}
+                        accessibilityRole="button"
+                        accessibilityState={{ disabled: stockLocked }}
                       >
                         <Text style={s.rowLabel}>選擇標的</Text>
                         <View style={s.rowRight}>
@@ -720,7 +768,7 @@ export function EntryForm({
 
                   {/* Input mode: quantity vs cost amount (items 4 & 17) */}
                   {hasStockPicker && (
-                    <View style={s.modeRow}>
+                    <View style={s.modeRow} accessibilityRole="radiogroup">
                       {(
                         [
                           { mode: "units" as const, label: isCrypto ? "依數量" : "依股數" },
@@ -735,6 +783,8 @@ export function EntryForm({
                           }}
                           style={[s.modeBtn, inputMode === mode && s.modeBtnActive]}
                           activeOpacity={0.7}
+                          accessibilityRole="radio"
+                          accessibilityState={{ selected: inputMode === mode }}
                         >
                           <Text style={[s.modeText, inputMode === mode && s.modeTextActive]}>
                             {label}
@@ -757,6 +807,9 @@ export function EntryForm({
                               onPress={refreshPrice}
                               disabled={priceLoading}
                               hitSlop={6}
+                              accessibilityRole="button"
+                              accessibilityLabel={isCrypto ? "更新幣價" : "更新股價"}
+                              accessibilityState={{ disabled: priceLoading }}
                             >
                               <Text style={s.refreshLink}>{priceLoading ? "更新中…" : "更新"}</Text>
                             </TouchableOpacity>
@@ -771,8 +824,13 @@ export function EntryForm({
                               placeholder="0.00"
                               placeholderTextColor="#c7c7cc"
                               keyboardType="decimal-pad"
+                              accessibilityLabel={isCrypto ? "幣價" : "股價"}
                             />
-                            <TouchableOpacity onPress={() => setIsPriceManual(false)}>
+                            <TouchableOpacity
+                              onPress={() => setIsPriceManual(false)}
+                              accessibilityRole="button"
+                              accessibilityLabel="改回自動報價"
+                            >
                               <Text style={s.autoLink}>自動</Text>
                             </TouchableOpacity>
                           </View>
@@ -784,13 +842,10 @@ export function EntryForm({
                               setIsPriceManual(true);
                               setManualPriceStr(originalPrice > 0 ? String(originalPrice) : "");
                             }}
+                            accessibilityRole="button"
                           >
                             <Text style={s.priceValue}>
-                              {originalPrice > 0
-                                ? originalPrice.toLocaleString("zh-TW", {
-                                    maximumFractionDigits: 6,
-                                  })
-                                : "--"}
+                              {originalPrice > 0 ? formatNumber(originalPrice, 6) : "--"}
                             </Text>
                             {currency !== "TWD" && originalPrice > 0 && (
                               <Text style={s.fxNote}>
@@ -811,6 +866,7 @@ export function EntryForm({
                                 <TouchableOpacity
                                   onPress={() => setShowFxCalculator(true)}
                                   hitSlop={8}
+                                  accessibilityRole="button"
                                   accessibilityLabel="換匯計算機"
                                 >
                                   <Calculator size={16} color="#8e8e93" />
@@ -828,6 +884,7 @@ export function EntryForm({
                               placeholderTextColor="#c7c7cc"
                               keyboardType="decimal-pad"
                               maxLength={MAX_AMOUNT_LENGTH}
+                              accessibilityLabel="投入金額"
                             />
                           </>
                         ) : (
@@ -843,6 +900,7 @@ export function EntryForm({
                               placeholder="0"
                               placeholderTextColor="#c7c7cc"
                               keyboardType="decimal-pad"
+                              accessibilityLabel={getUnitsLabel(subCategory)}
                             />
                           </>
                         )}
@@ -862,6 +920,7 @@ export function EntryForm({
                           placeholder="0"
                           placeholderTextColor="#c7c7cc"
                           keyboardType="decimal-pad"
+                          accessibilityLabel={getUnitsLabel(subCategory)}
                         />
                         <View style={s.badge}>
                           <Text style={s.badgeText}>TWD</Text>
@@ -878,9 +937,7 @@ export function EntryForm({
                         <Text style={s.computedText}>
                           {"≈ "}
                           <Text style={s.computedNum}>
-                            {derivedUnits > 0
-                              ? derivedUnits.toLocaleString("zh-TW", { maximumFractionDigits: 4 })
-                              : "--"}
+                            {derivedUnits > 0 ? formatNumber(derivedUnits, 4) : "--"}
                           </Text>
                           {` ${getUnitsLabel(subCategory)}`}
                         </Text>
@@ -888,7 +945,7 @@ export function EntryForm({
                         <Text style={s.computedText}>
                           {"= TWD "}
                           <Text style={s.computedNum}>
-                            {Math.round(computedValue).toLocaleString("zh-TW")}
+                            {formatNumber(Math.round(computedValue))}
                           </Text>
                         </Text>
                       )}
@@ -900,7 +957,7 @@ export function EntryForm({
                 <>
                   {/* Add-record direction: 收入/支出, or 新增負債/還款 for a liability. */}
                   {addRecord && (
-                    <View style={s.modeRow}>
+                    <View style={s.modeRow} accessibilityRole="radiogroup">
                       {recordDirections.map(({ direction, label }) => (
                         <TouchableOpacity
                           key={direction}
@@ -910,7 +967,7 @@ export function EntryForm({
                           }}
                           style={[s.modeBtn, recordDirection === direction && s.modeBtnActive]}
                           activeOpacity={0.7}
-                          accessibilityRole="button"
+                          accessibilityRole="radio"
                           accessibilityState={{ selected: recordDirection === direction }}
                         >
                           <Text
@@ -939,6 +996,7 @@ export function EntryForm({
                         placeholderTextColor="#c7c7cc"
                         keyboardType="decimal-pad"
                         maxLength={MAX_AMOUNT_LENGTH}
+                        accessibilityLabel={amountLabel}
                       />
                       <View style={[s.badge, amountIsAdverse && s.adverseBadge]}>
                         <Text style={s.badgeText}>TWD</Text>
@@ -958,6 +1016,7 @@ export function EntryForm({
                   onPress={() => setShowBankPicker(true)}
                   style={s.row}
                   activeOpacity={0.7}
+                  accessibilityRole="button"
                 >
                   <Text style={s.rowLabel}>銀行圖示</Text>
                   <View style={s.rowRight}>
@@ -990,6 +1049,7 @@ export function EntryForm({
                       placeholder={`自訂名稱，預設為${subCategory}`}
                       placeholderTextColor="#c7c7cc"
                       returnKeyType="done"
+                      accessibilityLabel="帳戶名稱"
                     />
                   </View>
                 )}
@@ -1004,6 +1064,8 @@ export function EntryForm({
                       style={s.row}
                       onPress={() => setShowDatePicker(true)}
                       activeOpacity={0.7}
+                      accessibilityRole="button"
+                      accessibilityLabel={`日期，${formatDisplayDate(date)}`}
                     >
                       <Text style={s.rowLabel}>日期</Text>
                       <View style={s.rowRight}>
@@ -1025,6 +1087,7 @@ export function EntryForm({
                     trackColor={{ false: "#e5e5ea", true: "#66788E" }}
                     thumbColor="#ffffff"
                     ios_backgroundColor="#e5e5ea"
+                    accessibilityLabel="納入圖表"
                   />
                 </View>
 
@@ -1043,6 +1106,7 @@ export function EntryForm({
                         returnKeyType="done"
                         maxLength={10}
                         multiline
+                        accessibilityLabel="備註"
                       />
                     </View>
                   </>

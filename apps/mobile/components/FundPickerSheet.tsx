@@ -113,6 +113,8 @@ export default function FundPickerSheet({
             s.searchBtn,
             { opacity: loading || !query.trim() ? 0.5 : pressed ? 0.8 : 1 },
           ]}
+          accessibilityRole="button"
+          accessibilityState={{ disabled: loading || !query.trim() }}
         >
           <Text style={s.searchBtnLabel}>搜尋</Text>
         </Pressable>
@@ -133,6 +135,7 @@ export default function FundPickerSheet({
               key={`${fund.source}:${fund.code}`}
               onPress={() => onSelect(fund)}
               style={({ pressed }) => [s.row, { opacity: pressed ? 0.7 : 1 }]}
+              accessibilityRole="button"
             >
               <Text style={s.rowName}>{fund.name}</Text>
               <Text style={s.rowMeta}>
@@ -143,7 +146,7 @@ export default function FundPickerSheet({
         )}
       </ScrollView>
 
-      <Pressable onPress={onClose} style={s.cancel}>
+      <Pressable onPress={onClose} style={s.cancel} accessibilityRole="button">
         <Text style={s.cancelLabel}>取消</Text>
       </Pressable>
     </BottomSheet>

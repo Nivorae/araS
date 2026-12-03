@@ -1,5 +1,13 @@
 import { useEffect, useMemo, useState } from "react";
-import { Alert, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
+import {
+  AccessibilityInfo,
+  Alert,
+  Pressable,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from "react-native";
 import { BottomSheet } from "@/components/BottomSheet";
 import { useRouter } from "expo-router";
 import { useApi } from "@/lib/api";
@@ -8,6 +16,7 @@ import { useIsPremium } from "@/hooks/useIsPremium";
 import { buildYfSymbol } from "@/lib/stockConstants";
 import { CONTENT_MAX_WIDTH, useResponsive } from "@/hooks/useResponsive";
 import { useSheetBottomPadding } from "@/hooks/useSheetBottomPadding";
+import { formatNumber } from "@/lib/format";
 import { PAYWALL_SOURCES } from "@/lib/analytics";
 
 // Up to 4 decimals: FX rates (32.1234) and sub-dollar quotes need them.
@@ -140,6 +149,13 @@ export default function ReinvestSheet({
   const amount = parseFloat(amountStr) || 0;
   const price = parseFloat(priceStr) || 0;
   const units = useMemo(() => (price > 0 ? amount / price : 0), [amount, price]);
+  // Cents kept: the reinvested amount is usually a converted dividend.
+  const amountText = formatNumber(amount, 2);
+
+  // VoiceOver users get no other sign that 確認再投資 was refused.
+  useEffect(() => {
+    if (error) AccessibilityInfo.announceForAccessibility(error);
+  }, [error]);
 
   const handleSubmit = async () => {
     // FIX FOR FINDING 1 — block submission while the FX quote is still in
@@ -194,7 +210,9 @@ export default function ReinvestSheet({
       sheetStyle={[s.sheet, isTablet && s.sheetTablet]}
     >
       <View style={s.handle} />
-      <Text style={s.title}>再投資 · {entryName}</Text>
+      <Text style={s.title} accessibilityRole="header">
+        再投資 · {entryName}
+      </Text>
 
       <View style={s.body}>
         <Text style={s.label}>再投資金額（TWD）</Text>
@@ -206,6 +224,7 @@ export default function ReinvestSheet({
             setError(null);
           }}
           keyboardType="decimal-pad"
+          accessibilityLabel="再投資金額，新台幣"
         />
 
         <Text style={s.label}>
@@ -222,6 +241,7 @@ export default function ReinvestSheet({
           keyboardType="decimal-pad"
           placeholder="抓不到現價時請手動填入"
           placeholderTextColor="#c7c7cc"
+          accessibilityLabel="買入價格，新台幣"
         />
         {/* FIX FOR FINDING 1 — surface the in-flight FX fetch, same as
                 DividendForm.tsx, so the user knows why 確認再投資 is disabled. */}
@@ -229,17 +249,25 @@ export default function ReinvestSheet({
         {quoteHint && <Text style={s.fxHint}>{quoteHint}</Text>}
 
         <View style={s.summary}>
+          {/* Spoken labels: VoiceOver may skip the "−" / "+" sign, and the
+              sign is the whole point (money leaves the bank, joins the holding). */}
           {bankName ? (
-            <Text style={s.summaryLine}>
+            <Text
+              style={s.summaryLine}
+              accessibilityLabel={`${bankName}，扣除新台幣 ${amountText} 元`}
+            >
               {bankName}
-              {"　"}−NT$ {amount.toLocaleString()}
+              {"　"}−NT$ {amountText}
             </Text>
           ) : (
             <Text style={s.summaryMuted}>這筆股利未記錄入帳帳戶，不會扣款</Text>
           )}
-          <Text style={s.summaryLine}>
+          <Text
+            style={s.summaryLine}
+            accessibilityLabel={`${entryName}，增加新台幣 ${amountText} 元`}
+          >
             {entryName}
-            {"　"}+NT$ {amount.toLocaleString()}
+            {"　"}+NT$ {amountText}
           </Text>
           <Text style={s.summaryLine}>
             增加{"　"}
@@ -247,7 +275,11 @@ export default function ReinvestSheet({
           </Text>
         </View>
 
-        {error && <Text style={s.error}>{error}</Text>}
+        {error && (
+          <Text style={s.error} accessibilityLiveRegion="polite">
+            {error}
+          </Text>
+        )}
       </View>
 
       <View style={[s.actions, { paddingBottom: bottomPad }]}>
@@ -255,6 +287,7 @@ export default function ReinvestSheet({
           onPress={handleClose}
           disabled={submitting}
           style={[s.btn, s.btnGhost, submitting && s.btnDisabled]}
+          accessibilityRole="button"
         >
           <Text style={s.btnGhostText}>取消</Text>
         </Pressable>
@@ -262,6 +295,7 @@ export default function ReinvestSheet({
           onPress={handleSubmit}
           disabled={submitting || fxLoading}
           style={[s.btn, s.btnPrimary, (submitting || fxLoading) && s.btnDisabled]}
+          accessibilityRole="button"
         >
           <Text style={s.btnPrimaryText}>
             {submitting ? "處理中…" : fxLoading ? "匯率讀取中…" : "確認再投資"}

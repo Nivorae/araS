@@ -3,6 +3,7 @@ import {
   ActivityIndicator,
   Alert,
   Animated,
+  Keyboard,
   type LayoutRectangle,
   NativeScrollEvent,
   NativeSyntheticEvent,
@@ -17,9 +18,13 @@ import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context"
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { ChevronLeft, Pencil, Trash2, X } from "lucide-react-native";
 import { INSURANCE_TYPE_LABELS, type Insurance } from "@repo/shared";
+import { confirmDiscardChanges } from "@/hooks/useConfirmDiscard";
 import { useFinanceActions } from "@/hooks/useFinanceActions";
 import { useFocusRefresh } from "@/hooks/useFocusRefresh";
-import { formatCurrency } from "@/lib/format";
+import { useIsPremium } from "@/hooks/useIsPremium";
+import { isReduceMotionEnabled, useReduceMotion } from "@/hooks/useReduceMotion";
+import { formatCurrency, formatTWDSpoken } from "@/lib/format";
+import { PAYWALL_SOURCES } from "@/lib/analytics";
 import { CATEGORIES } from "@/lib/categoryConfig";
 import { TopGlassNav, NAV_CLEARANCE } from "@/components/TopGlassNav";
 import { InsuranceForm } from "@/components/InsuranceForm";
@@ -64,10 +69,21 @@ function formatDate(iso: string | null): string {
 
 type Theme = { text: string; muted: string };
 
-// A label ─ value line in the expanded detail card.
-function Row({ label, value, theme }: { label: string; value: string; theme: Theme }) {
+// A label ─ value line in the expanded detail card. Read as one "label, value"
+// element; `spokenValue` replaces a "$1,234" VoiceOver may read as dollars.
+function Row({
+  label,
+  value,
+  spokenValue,
+  theme,
+}: {
+  label: string;
+  value: string;
+  spokenValue?: string;
+  theme: Theme;
+}) {
   return (
-    <View style={s.row}>
+    <View style={s.row} accessible accessibilityLabel={`${label}，${spokenValue ?? value}`}>
       <Text style={[s.rowLabel, { color: theme.muted }]}>{label}</Text>
       <Text style={[s.rowValue, { color: theme.text }]}>{value}</Text>
     </View>
@@ -79,6 +95,8 @@ const CARD_BASE_MAX_WIDTH = 700;
 /** Bounds for the expanded detail card, so it stays card-shaped on a tablet. */
 const EXPANDED_MAX_WIDTH = 640;
 const EXPANDED_MAX_HEIGHT = 900;
+/** Reduce Motion: the deck keeps its scale and fade, without the 3D swing. */
+const FLAT_ROTATION = ["0deg", "0deg", "0deg", "0deg", "0deg"];
 
 export default function InsuranceOverviewScreen() {
   const { focus } = useLocalSearchParams<{ focus?: string }>();
@@ -86,6 +104,8 @@ export default function InsuranceOverviewScreen() {
   const insets = useSafeAreaInsets();
   const { width: screenW, height: screenH } = useWindowDimensions();
   const { fetchInsurances, deleteInsurance, fetchAll } = useFinanceActions();
+  const { isPremium, loading: premiumLoading } = useIsPremium();
+  const reduceMotion = useReduceMotion();
 
   // Coverflow geometry. Cards overlap (negative SPACING) so ~2 neighbours
   // peek on each side of the active card, like a Framer-style cover flow.
@@ -117,6 +137,8 @@ export default function InsuranceOverviewScreen() {
   const [expanded, setExpanded] = useState<Insurance | null>(null);
   const [expandedIndex, setExpandedIndex] = useState(0);
   const [detailMode, setDetailMode] = useState<"view" | "edit">("view");
+  // Reported by the in-card InsuranceForm; only meaningful in edit mode.
+  const [editDirty, setEditDirty] = useState(false);
   const [cardOrigin, setCardOrigin] = useState<LayoutRectangle | null>(null);
   const scrollX = useRef(new Animated.Value(0)).current;
   const growth = useRef(new Animated.Value(0)).current;
@@ -198,9 +220,20 @@ export default function InsuranceOverviewScreen() {
   );
 
   const goTo = useCallback(
-    (i: number) => scrollRef.current?.scrollTo({ x: i * INTERVAL, animated: true }),
+    (i: number) =>
+      scrollRef.current?.scrollTo({ x: i * INTERVAL, animated: !isReduceMotionEnabled() }),
     [INTERVAL]
   );
+
+  // An iPad rotation or Stage Manager resize changes INTERVAL, but the deck
+  // keeps its old content offset, stranding the active card between the new
+  // snap points until the next swipe. Re-centre it on the new geometry.
+  const snappedInterval = useRef(INTERVAL);
+  useEffect(() => {
+    if (snappedInterval.current === INTERVAL) return;
+    snappedInterval.current = INTERVAL;
+    scrollRef.current?.scrollTo({ x: activeIndex * INTERVAL, animated: false });
+  }, [INTERVAL, activeIndex]);
 
   // Grow the tapped card, in place, from its measured on-screen rect into
   // the full detail card — no separate modal sliding in.
@@ -212,6 +245,10 @@ export default function InsuranceOverviewScreen() {
         setExpanded(ins);
         setExpandedIndex(index);
         setDetailMode("view");
+        if (isReduceMotionEnabled()) {
+          growth.setValue(1);
+          return;
+        }
         Animated.spring(growth, {
           toValue: 1,
           useNativeDriver: false,
@@ -229,16 +266,25 @@ export default function InsuranceOverviewScreen() {
   // `deleting` at the call site) — the post-delete success path also calls
   // this directly, so it must not itself refuse to run while deleting=true.
   const closeDetail = useCallback(() => {
-    Animated.timing(growth, { toValue: 0, duration: 220, useNativeDriver: false }).start(() => {
+    const finish = () => {
       setExpanded(null);
       setCardOrigin(null);
       setDetailMode("view");
-    });
+    };
+    if (isReduceMotionEnabled()) {
+      growth.setValue(0);
+      finish();
+      return;
+    }
+    Animated.timing(growth, { toValue: 0, duration: 220, useNativeDriver: false }).start(finish);
   }, [growth]);
 
   // Editing happens in place — swapping the expanded card's content to
   // `InsuranceForm`, not navigating to a separate screen.
-  const handleEdit = useCallback(() => setDetailMode("edit"), []);
+  const handleEdit = useCallback(() => {
+    setEditDirty(false);
+    setDetailMode("edit");
+  }, []);
   const handleCancelEdit = useCallback(() => setDetailMode("view"), []);
 
   // `saved` is the record the update/create API call itself returned — no
@@ -324,6 +370,23 @@ export default function InsuranceOverviewScreen() {
 
   const expandedTheme = themeFor(expandedIndex);
 
+  const editHasChanges = detailMode === "edit" && editDirty;
+  // A stray tap beside the card mustn't throw away the editor's edits; its
+  // own back button asks first.
+  const backdropCloses = !deleting && !editHasChanges;
+  const onBackdropPress = () => {
+    // The number pads have no return key, so tapping outside the card is how
+    // people hide them; with the keyboard up, that's all the tap does.
+    if (Keyboard.isVisible()) Keyboard.dismiss();
+    else if (backdropCloses) closeDetail();
+  };
+  // VoiceOver's escape gesture: asks before discarding edits.
+  const requestCloseDetail = () => {
+    if (deleting) return;
+    if (editHasChanges) confirmDiscardChanges(closeDetail);
+    else closeDetail();
+  };
+
   return (
     <View style={s.root}>
       <SafeAreaView edges={["top", "bottom"]} style={s.safe}>
@@ -357,7 +420,9 @@ export default function InsuranceOverviewScreen() {
                   ];
                   const rotateY = scrollX.interpolate({
                     inputRange,
-                    outputRange: ["55deg", "40deg", "0deg", "-40deg", "-55deg"],
+                    outputRange: reduceMotion
+                      ? FLAT_ROTATION
+                      : ["55deg", "40deg", "0deg", "-40deg", "-55deg"],
                     extrapolate: "clamp",
                   });
                   const scale = scrollX.interpolate({
@@ -378,6 +443,9 @@ export default function InsuranceOverviewScreen() {
                       key={ins.id}
                       onPress={() => (isActive ? openDetail(ins, i) : goTo(i))}
                       style={{ zIndex: sorted.length - Math.abs(i - activeIndex) }}
+                      accessibilityRole="button"
+                      accessibilityLabel={`${INSURANCE_TYPE_LABELS[ins.insuranceType]}，${ins.insurer}`}
+                      accessibilityHint={isActive ? "點兩下可查看保單內容" : "點兩下可移到這張保單"}
                     >
                       <Animated.View
                         ref={(node) => {
@@ -431,24 +499,46 @@ export default function InsuranceOverviewScreen() {
         </View>
       </SafeAreaView>
 
-      <TopGlassNav onAddPress={() => router.push("/insurance/new")} />
+      <TopGlassNav
+        addLabel="新增保單"
+        onAddPress={() =>
+          // Adding a policy is Premium: a known-free user goes straight to the
+          // paywall (insurance/new would only swap itself for it on arrival).
+          !premiumLoading && !isPremium
+            ? router.push(`/paywall?source=${PAYWALL_SOURCES.INSURANCE_FORM}`)
+            : router.push("/insurance/new")
+        }
+      />
       <Pressable
         style={[s.backBtn, { top: insets.top + 24 }]}
         onPress={() => router.back()}
         hitSlop={8}
+        accessibilityRole="button"
+        accessibilityLabel="返回"
       >
         <ChevronLeft size={22} color="#1c1c1e" />
       </Pressable>
 
       {/* ── The tapped card grows in place into the detail card ─────────── */}
       {expanded && (
-        <View style={[StyleSheet.absoluteFill, s.overlay]} pointerEvents="box-none">
+        // Modal for VoiceOver: the deck and nav behind the card stay out of reach.
+        <View
+          style={[StyleSheet.absoluteFill, s.overlay]}
+          pointerEvents="box-none"
+          accessibilityViewIsModal
+          onAccessibilityEscape={requestCloseDetail}
+        >
           <Animated.View
             style={[StyleSheet.absoluteFill, s.backdrop, { opacity: backdropOpacity }]}
           >
             <Pressable
               style={StyleSheet.absoluteFill}
-              onPress={deleting ? undefined : closeDetail}
+              onPress={deleting ? undefined : onBackdropPress}
+              accessible={backdropCloses}
+              accessibilityElementsHidden={!backdropCloses}
+              importantForAccessibility={backdropCloses ? "auto" : "no-hide-descendants"}
+              accessibilityRole="button"
+              accessibilityLabel="關閉"
             />
           </Animated.View>
 
@@ -488,6 +578,7 @@ export default function InsuranceOverviewScreen() {
                   }}
                   onBack={handleCancelEdit}
                   onSaved={handleInlineSaved}
+                  onDirtyChange={setEditDirty}
                 />
               </Animated.View>
             ) : (
@@ -495,7 +586,10 @@ export default function InsuranceOverviewScreen() {
                 {/* Header text stays centred within its own (shrinking) box, so
                     it never jumps — it just settles into a smaller strip. */}
                 <Animated.View style={[s.growHeader, { height: headerHeight }]}>
-                  <Text style={[s.policyType, { color: expandedTheme.text }]}>
+                  <Text
+                    style={[s.policyType, { color: expandedTheme.text }]}
+                    accessibilityRole="header"
+                  >
                     {INSURANCE_TYPE_LABELS[expanded.insuranceType]}
                   </Text>
                   <View style={s.insurerRow}>
@@ -558,6 +652,11 @@ export default function InsuranceOverviewScreen() {
                           ? formatCurrency(expanded.annualPremium)
                           : UNKNOWN
                       }
+                      spokenValue={
+                        expanded.annualPremium != null
+                          ? formatTWDSpoken(expanded.annualPremium)
+                          : UNKNOWN
+                      }
                       theme={expandedTheme}
                     />
 
@@ -572,6 +671,7 @@ export default function InsuranceOverviewScreen() {
                             key={c.key}
                             label={c.label}
                             value={formatCurrency(c.value)}
+                            spokenValue={formatTWDSpoken(c.value)}
                             theme={expandedTheme}
                           />
                         ))}
@@ -584,6 +684,7 @@ export default function InsuranceOverviewScreen() {
                       style={[s.actionBarBtn, { backgroundColor: expandedTheme.closeBg }]}
                       onPress={handleEdit}
                       disabled={deleting}
+                      accessibilityRole="button"
                     >
                       <Pencil size={18} color={expandedTheme.text} />
                       <Text style={[s.actionBarLabel, { color: expandedTheme.text }]}>編輯</Text>
@@ -595,6 +696,7 @@ export default function InsuranceOverviewScreen() {
                       ]}
                       onPress={handleDelete}
                       disabled={deleting}
+                      accessibilityRole="button"
                     >
                       <Trash2 size={18} color="#ff3b30" />
                       <Text style={[s.actionBarLabel, { color: "#ff3b30" }]}>刪除</Text>
@@ -602,14 +704,20 @@ export default function InsuranceOverviewScreen() {
                   </View>
                 </Animated.View>
 
+                {/* 44pt touch area around the 32pt circle. hitSlop couldn't do it:
+                    a touch outside this absolutely positioned wrapper never
+                    reaches the button inside it. */}
                 <Animated.View style={[s.closeBtnWrap, { opacity: detailOpacity }]}>
                   <Pressable
-                    style={[s.closeBtn, { backgroundColor: expandedTheme.closeBg }]}
+                    style={s.closeHit}
                     onPress={closeDetail}
                     disabled={deleting}
-                    hitSlop={10}
+                    accessibilityRole="button"
+                    accessibilityLabel="關閉"
                   >
-                    <X size={18} color={expandedTheme.text} />
+                    <View style={[s.closeBtn, { backgroundColor: expandedTheme.closeBg }]}>
+                      <X size={18} color={expandedTheme.text} />
+                    </View>
                   </Pressable>
                 </Animated.View>
               </>
@@ -699,10 +807,11 @@ const s = StyleSheet.create({
   growEditFill: StyleSheet.absoluteFill,
   closeBtnWrap: {
     position: "absolute",
-    top: 14,
-    right: 14,
+    top: 8,
+    right: 8,
     zIndex: 2,
   },
+  closeHit: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
   closeBtn: {
     width: 32,
     height: 32,
