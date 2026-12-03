@@ -28,7 +28,8 @@ import {
   Wallet,
   type LucideIcon,
 } from "lucide-react-native";
-import { useFinanceStore } from "@/store/financeStore";
+import { useNetWorth } from "@/hooks/useNetWorth";
+import { useReduceMotion } from "@/hooks/useReduceMotion";
 import {
   DEFAULTS,
   STORAGE_KEY,
@@ -139,7 +140,12 @@ function NumberPickerInput({
 
   return (
     <>
-      <Pressable style={s.row} onPress={() => setOpen(true)}>
+      <Pressable
+        style={s.row}
+        onPress={() => setOpen(true)}
+        accessibilityRole="button"
+        accessibilityLabel={`${label}，${value}${suffix ?? ""}`}
+      >
         <Text style={s.rowLabel}>{label}</Text>
         <View style={s.inputRight}>
           <Text style={s.input}>{value}</Text>
@@ -151,7 +157,7 @@ function NumberPickerInput({
       <BottomSheet visible={open} onClose={() => setOpen(false)} sheetStyle={s.pickerSheet}>
         <View style={s.pickerHeader}>
           <Text style={s.pickerTitle}>{label}</Text>
-          <TouchableOpacity onPress={() => setOpen(false)}>
+          <TouchableOpacity onPress={() => setOpen(false)} hitSlop={12} accessibilityRole="button">
             <Text style={s.pickerDone}>完成</Text>
           </TouchableOpacity>
         </View>
@@ -162,11 +168,15 @@ function NumberPickerInput({
           initialScrollIndex={Math.max(0, options.indexOf(value))}
           showsVerticalScrollIndicator={false}
           style={s.pickerList}
+          accessibilityRole="radiogroup"
+          accessibilityLabel={label}
           renderItem={({ item }) => {
             const active = item === value;
             return (
               <TouchableOpacity
                 style={s.pickerItemRow}
+                accessibilityRole="radio"
+                accessibilityState={{ selected: active }}
                 onPress={() => {
                   onChange(item);
                   setOpen(false);
@@ -218,6 +228,7 @@ function MetricCard({
         .damping(18)}
       style={[s.metricCard, { backgroundColor: bg }]}
       onPress={onPress}
+      accessibilityRole="button"
     >
       <View style={s.metricTop}>
         <Text style={[s.metricLabel, { color: labelColor }]}>{label}</Text>
@@ -244,6 +255,54 @@ function MetricCard({
   );
 }
 
+/**
+ * A slider VoiceOver can read and adjust. The native slider announces only a
+ * raw percentage of its track, so the wrapper is the accessibility element:
+ * it speaks the real value ("7.5%", "65 歲") and swipe up/down steps it.
+ */
+function AdjustableSlider({
+  label,
+  valueText,
+  value,
+  min,
+  max,
+  step,
+  onChange,
+}: {
+  label: string;
+  valueText: string;
+  value: number;
+  min: number;
+  max: number;
+  step: number;
+  onChange: (v: number) => void;
+}) {
+  return (
+    <View
+      accessible
+      accessibilityRole="adjustable"
+      accessibilityLabel={label}
+      accessibilityValue={{ text: valueText }}
+      accessibilityActions={[{ name: "increment" }, { name: "decrement" }]}
+      onAccessibilityAction={(e) => {
+        const dir = e.nativeEvent.actionName === "increment" ? 1 : -1;
+        onChange(Math.min(max, Math.max(min, value + dir * step)));
+      }}
+    >
+      <Slider
+        minimumValue={min}
+        maximumValue={max}
+        step={step}
+        value={value}
+        onValueChange={onChange}
+        minimumTrackTintColor="#374254"
+        maximumTrackTintColor="#e5e5ea"
+        thumbTintColor="#374254"
+      />
+    </View>
+  );
+}
+
 function SectionCard({ title, children }: { title: string; children: React.ReactNode }) {
   return (
     <View style={s.section}>
@@ -255,13 +314,15 @@ function SectionCard({ title, children }: { title: string; children: React.React
 
 function WaterPiggy({ pct, color }: { pct: number; color: string }) {
   const fill = useRef(new Animated.Value(0)).current;
+  const reduceMotion = useReduceMotion();
   useEffect(() => {
-    Animated.timing(fill, {
-      toValue: Math.max(0, Math.min(100, pct)),
-      duration: 700,
-      useNativeDriver: false,
-    }).start();
-  }, [pct, fill]);
+    const toValue = Math.max(0, Math.min(100, pct));
+    if (reduceMotion) {
+      fill.setValue(toValue);
+      return;
+    }
+    Animated.timing(fill, { toValue, duration: 700, useNativeDriver: false }).start();
+  }, [pct, fill, reduceMotion]);
 
   const height = fill.interpolate({ inputRange: [0, 100], outputRange: [0, 80] });
 
@@ -285,7 +346,6 @@ function WaterPiggy({ pct, color }: { pct: number; color: string }) {
 
 export default function RetirementScreen() {
   const { height: screenH, isTablet, wideContentWidth } = useResponsive();
-  const entries = useFinanceStore((st) => st.entries);
   const { mode, selected, select, transition } = useModeTransition("retirement");
   const router = useRouter();
   const { isPremium } = useIsPremium();
@@ -371,32 +431,16 @@ export default function RetirementScreen() {
     setParams((p) => ({ ...p, [key]: value }));
   }
 
-  // Asset summary
-  const { netAssets, totalAssets, totalLiabilities, totalInvestment, liquidAssets } =
-    useMemo(() => {
-      // Entry values arrive from /api/entries as a plain cast with no runtime
-      // validation, so a null / NaN / mistyped value can slip through. It MUST
-      // be coerced to a finite number here: a non-finite value propagates into
-      // <ProjectionChart> and produces an SVG path with "NaN" coordinates, which
-      // hard-crashes react-native-svg natively on iOS.
-      const num = (v: unknown) => {
-        const n = typeof v === "number" ? v : Number(v);
-        return Number.isFinite(n) ? n : 0;
-      };
-      const assetEntries = entries.filter((e) => e.topCategory !== "負債");
-      const liabEntries = entries.filter((e) => e.topCategory === "負債");
-      const investEntries = entries.filter((e) => e.topCategory === "投資");
-      const liquidEntries = entries.filter((e) => e.topCategory === "流動資金");
-      const ta = assetEntries.reduce((sum, e) => sum + num(e.value), 0);
-      const tl = liabEntries.reduce((sum, e) => sum + num(e.value), 0);
-      return {
-        totalAssets: ta,
-        totalLiabilities: tl,
-        totalInvestment: investEntries.reduce((sum, e) => sum + num(e.value), 0),
-        liquidAssets: liquidEntries.reduce((sum, e) => sum + num(e.value), 0),
-        netAssets: ta - tl,
-      };
-    }, [entries]);
+  // Asset summary — the same net worth the home screen shows: investments at
+  // market value, entries with 納入圖表 off left out (hooks/useNetWorth.ts). It
+  // also keeps every total finite, which the projection chart's SVG needs.
+  const {
+    netWorth: netAssets,
+    totalAssets,
+    totalLiabilities,
+    totalInvestment,
+    liquidAssets,
+  } = useNetWorth();
 
   // Core calcs
   const calcs = useMemo(() => {
@@ -578,10 +622,18 @@ export default function RetirementScreen() {
   );
 
   const goalColor = calcs.goalPct >= 70 ? "#ff9500" : calcs.goalPct >= 30 ? "#66788E" : "#C7C7D4";
+  // goalColor fills the piggy; as text on #f2f2f7 its orange and light-grey
+  // ends read at 2.0:1 and 1.5:1, so the percentage gets darker versions.
+  const goalTextColor =
+    calcs.goalPct >= 70 ? "#b25000" : calcs.goalPct >= 30 ? "#66788E" : "#6e6e73";
   const fiColor =
     calcs.fiAge !== null && calcs.fiAge <= params.retirementAge ? "#ff9500" : "#ff3b30";
   const coverageColor =
     calcs.passiveCoverage >= 100 ? "#ff9500" : calcs.passiveCoverage >= 50 ? "#000000" : "#ffffff";
+  // The text version: white and the bright orange are unreadable on the
+  // #C7C7D4 card (1.7:1, 1.3:1).
+  const coverageTextColor =
+    calcs.passiveCoverage >= 100 ? "#9a4600" : calcs.passiveCoverage >= 50 ? "#000000" : "#1c1c1e";
 
   return (
     <SafeAreaView style={s.root} edges={["top"]}>
@@ -593,30 +645,52 @@ export default function RetirementScreen() {
         ]}
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
+        // The inputs sit in the lower half of the page: without this the
+        // decimal pad covers them. It also scrolls the focused field into view.
+        automaticallyAdjustKeyboardInsets
+        // The decimal pad has no return key; a drag down puts it away.
+        keyboardDismissMode="interactive"
       >
         {/* Header — same height in both modes so switching doesn't shift the page */}
         <ModeTransitionView transition={transition}>
           {mode === "retirement" ? (
             <View key={entranceKey} style={[s.header, { height: screenH * 0.42 }]}>
               <View style={{ alignItems: "center", marginBottom: 4 }}>
-                <Text style={[s.h1, isTablet && s.h1Tablet]}>退休計劃</Text>
-                <Text style={[s.h1sub, isTablet && s.h1subTablet]}>財務自由追蹤與模擬</Text>
+                <Text style={[s.h1, isTablet && s.h1Tablet]} maxFontSizeMultiplier={1.3}>
+                  退休計劃
+                </Text>
+                <Text style={[s.h1sub, isTablet && s.h1subTablet]} maxFontSizeMultiplier={1.3}>
+                  財務自由追蹤與模擬
+                </Text>
               </View>
               {/* Fixed 80pt art — scaled as a unit on tablet, with margin to give
                 the extra size layout room `scale` alone does not reserve. */}
-              <Pressable onPress={() => setOpenModal("goal")} style={isTablet && s.piggyTablet}>
+              <Pressable
+                onPress={() => setOpenModal("goal")}
+                style={isTablet && s.piggyTablet}
+                accessibilityRole="button"
+                accessibilityLabel={`目標達成率 ${calcs.goalPct.toFixed(1)}%`}
+              >
                 <WaterPiggy pct={calcs.goalPct} color={goalColor} />
               </Pressable>
               <View style={{ alignItems: "center" }}>
-                <Text style={[s.goalPct, { color: goalColor }]}>{calcs.goalPct.toFixed(1)}%</Text>
-                <Text style={s.goalLabel}>目標達成率</Text>
+                <Text style={[s.goalPct, { color: goalTextColor }]} maxFontSizeMultiplier={1.3}>
+                  {calcs.goalPct.toFixed(1)}%
+                </Text>
+                <Text style={s.goalLabel} maxFontSizeMultiplier={1.3}>
+                  目標達成率
+                </Text>
               </View>
             </View>
           ) : (
             <View key={entranceKey} style={[s.header, { height: screenH * 0.42 }]}>
               <View style={{ alignItems: "center", marginBottom: 4 }}>
-                <Text style={[s.h1, isTablet && s.h1Tablet]}>理財規劃</Text>
-                <Text style={[s.h1sub, isTablet && s.h1subTablet]}>依月薪規劃儲蓄與開支</Text>
+                <Text style={[s.h1, isTablet && s.h1Tablet]} maxFontSizeMultiplier={1.3}>
+                  理財規劃
+                </Text>
+                <Text style={[s.h1sub, isTablet && s.h1subTablet]} maxFontSizeMultiplier={1.3}>
+                  依月薪規劃儲蓄與開支
+                </Text>
               </View>
               <Reanimated.View
                 entering={ZoomIn.delay(80).springify().damping(14)}
@@ -629,8 +703,12 @@ export default function RetirementScreen() {
                 />
               </Reanimated.View>
               <View style={{ alignItems: "center" }}>
-                <Text style={[s.goalPct, { color: "#374254" }]}>{fmtNtd(salary.total)}</Text>
-                <Text style={s.goalLabel}>每月總收入</Text>
+                <Text style={[s.goalPct, { color: "#374254" }]} maxFontSizeMultiplier={1.3}>
+                  {fmtNtd(salary.total)}
+                </Text>
+                <Text style={s.goalLabel} maxFontSizeMultiplier={1.3}>
+                  每月總收入
+                </Text>
               </View>
             </View>
           )}
@@ -697,8 +775,10 @@ export default function RetirementScreen() {
                   value={calcs.passiveCoverage.toFixed(1)}
                   unit="%"
                   sub={`月 ${fmtWan(calcs.monthlyPassive)} 元`}
-                  color={coverageColor}
+                  color={coverageTextColor}
                   bg="#C7C7D4"
+                  labelColor="#48484a"
+                  iconColor="#48484a"
                   icon={TrendingUp}
                   onPress={() => setOpenModal("passive")}
                   index={3}
@@ -707,7 +787,12 @@ export default function RetirementScreen() {
 
               {/* 參數設定 */}
               <View style={s.collapseCard}>
-                <Pressable style={s.collapseHead} onPress={() => setShowParams((v) => !v)}>
+                <Pressable
+                  style={s.collapseHead}
+                  onPress={() => setShowParams((v) => !v)}
+                  accessibilityRole="button"
+                  accessibilityState={{ expanded: showParams }}
+                >
                   <Text style={s.collapseTitle}>參數設定</Text>
                   {showParams ? (
                     <ChevronUp size={16} color="#8e8e93" />
@@ -840,12 +925,7 @@ export default function RetirementScreen() {
                       </Text>
                     </View>
                     <View style={{ alignItems: "flex-end" }}>
-                      <Text
-                        style={[
-                          s.coverPct,
-                          { color: coverageColor === "#ffffff" ? "#1c1c1e" : coverageColor },
-                        ]}
-                      >
+                      <Text style={[s.coverPct, { color: coverageTextColor }]}>
                         {calcs.passiveCoverage.toFixed(1)}%
                       </Text>
                       <Text style={s.trackHint}>4% 股息假設</Text>
@@ -887,15 +967,14 @@ export default function RetirementScreen() {
                     <Text style={s.rowLabel}>年化報酬率</Text>
                     <Text style={s.sliderVal}>{sensRate.toFixed(1)}%</Text>
                   </View>
-                  <Slider
-                    minimumValue={1}
-                    maximumValue={15}
+                  <AdjustableSlider
+                    label="年化報酬率"
+                    valueText={`${sensRate.toFixed(1)}%`}
+                    min={1}
+                    max={15}
                     step={0.5}
                     value={sensRate}
-                    onValueChange={setSensRate}
-                    minimumTrackTintColor="#374254"
-                    maximumTrackTintColor="#e5e5ea"
-                    thumbTintColor="#374254"
+                    onChange={setSensRate}
                   />
                   <View style={s.sliderEnds}>
                     <Text style={s.sliderEnd}>1%</Text>
@@ -908,15 +987,14 @@ export default function RetirementScreen() {
                     <Text style={s.rowLabel}>退休年齡</Text>
                     <Text style={s.sliderVal}>{sensAge} 歲</Text>
                   </View>
-                  <Slider
-                    minimumValue={40}
-                    maximumValue={75}
+                  <AdjustableSlider
+                    label="退休年齡"
+                    valueText={`${sensAge} 歲`}
+                    min={40}
+                    max={75}
                     step={1}
                     value={sensAge}
-                    onValueChange={(v) => setSensAge(Math.round(v))}
-                    minimumTrackTintColor="#374254"
-                    maximumTrackTintColor="#e5e5ea"
-                    thumbTintColor="#374254"
+                    onChange={(v) => setSensAge(Math.round(v))}
                   />
                   <View style={s.sliderEnds}>
                     <Text style={s.sliderEnd}>40歲</Text>
@@ -1026,7 +1104,12 @@ export default function RetirementScreen() {
 
               {/* 退休金流排程表 */}
               <View style={s.collapseCard}>
-                <Pressable style={s.collapseHead} onPress={() => setShowSchedule((v) => !v)}>
+                <Pressable
+                  style={s.collapseHead}
+                  onPress={() => setShowSchedule((v) => !v)}
+                  accessibilityRole="button"
+                  accessibilityState={{ expanded: showSchedule }}
+                >
                   <View>
                     <Text style={s.collapseTitle}>退休金流排程表</Text>
                     <Text style={s.sectionSub}>退休後每年提領與剩餘明細</Text>

@@ -10,7 +10,7 @@ import { BalanceScale } from "@/components/BalanceScale";
 import { NetWorthChart } from "@/components/NetWorthChart";
 import { AssetAllocationView } from "@/components/AssetAllocationView";
 import { DividendOverview } from "@/components/DividendOverview";
-import { formatCurrency } from "@/lib/format";
+import { formatCurrency, formatPeriodRange, formatTWDSpoken } from "@/lib/format";
 import { NAV_CLEARANCE } from "@/components/TopGlassNav";
 import { useIsPremium } from "@/hooks/useIsPremium";
 import { useFinanceActions } from "@/hooks/useFinanceActions";
@@ -25,11 +25,17 @@ const VIEWS: SegmentOption<ChartView>[] = [
   { key: "dividends", label: "股息" },
 ];
 
-const RANGES: { key: NetWorthRange; label: string }[] = [
-  { key: "6m", label: "6M" },
-  { key: "1y", label: "1Y" },
-  { key: "all", label: "全部" },
+const RANGES: { key: NetWorthRange; label: string; spoken: string }[] = [
+  { key: "6m", label: "6M", spoken: "6 個月" },
+  { key: "1y", label: "1Y", spoken: "1 年" },
+  { key: "all", label: "全部", spoken: "全部" },
 ];
+
+// The header is a fixed share of the screen height; its text may grow with
+// Dynamic Type only this far before it spills out.
+const HEADER_MAX_FONT_SCALE = 1.3;
+// Liability figures: #C7C7D4 is the liability fill colour, 1.5:1 as text.
+const LIABILITY_TEXT = "#5a6a7e";
 
 export default function TransactionsScreen() {
   const router = useRouter();
@@ -72,6 +78,9 @@ export default function TransactionsScreen() {
   // 這兩個數字就印在走勢圖正上方，描述的是圖表所呈現的那份資產，所以要跟折線
   // 用同一組項目 —— 折線是伺服器算的、已經濾掉「納入圖表」關閉的項目，這裡漏濾
   // 的話關掉開關後數字不動，看起來就像設定沒生效。
+  // They are also at cost, like the line (the server rebuilds it from recorded
+  // balances), so they differ from the market-value net worth on 資產 and
+  // 理財規劃 — hence the 成本 label on the asset figure.
   const charted = useMemo(() => chartedEntries(entries), [entries]);
 
   const totalAssets = useMemo(
@@ -104,12 +113,10 @@ export default function TransactionsScreen() {
   }, [fetchNetWorthHistory, range, netWorthHistory]);
 
   const points = useMemo(() => netWorthHistory[range] ?? [], [netWorthHistory, range]);
-  const periodLabel = useMemo(() => {
-    if (points.length === 0) return "";
-    const first = points[0]!.period;
-    const last = points[points.length - 1]!.period;
-    return first === last ? first : `${first} – ${last}`;
-  }, [points]);
+  const periodLabel = useMemo(
+    () => (points.length === 0 ? "" : formatPeriodRange(points[0]!, points[points.length - 1]!)),
+    [points]
+  );
 
   return (
     <SafeAreaView style={s.root} edges={["top"]}>
@@ -124,7 +131,12 @@ export default function TransactionsScreen() {
           isTablet && { width: contentWidth, alignSelf: "center" },
         ]}
       >
-        <Text style={[s.title, isTablet && s.titleTablet]}>資產損益</Text>
+        <Text
+          style={[s.title, isTablet && s.titleTablet]}
+          maxFontSizeMultiplier={HEADER_MAX_FONT_SCALE}
+        >
+          資產損益
+        </Text>
 
         {/* The scale is fixed-size art, so it is scaled as a unit rather than
             re-laid-out; the values below it are a share of the same column. */}
@@ -134,19 +146,41 @@ export default function TransactionsScreen() {
 
         {/* Asset / Liability values aligned below the pans */}
         <View style={s.valuesRow}>
-          <View style={s.valueCol}>
-            <Text style={[s.valueNum, { color: "#374254" }]}>{formatCurrency(totalAssets)}</Text>
-            <Text style={s.valueLabel}>資產</Text>
+          <View
+            style={s.valueCol}
+            accessible
+            accessibilityLabel={`資產成本 ${formatTWDSpoken(totalAssets)}`}
+          >
+            <Text
+              style={[s.valueNum, { color: "#374254" }]}
+              maxFontSizeMultiplier={HEADER_MAX_FONT_SCALE}
+            >
+              {formatCurrency(totalAssets)}
+            </Text>
+            <Text style={s.valueLabel} maxFontSizeMultiplier={HEADER_MAX_FONT_SCALE}>
+              資產（成本）
+            </Text>
           </View>
-          <View style={s.valueCol}>
-            <Text style={[s.valueNum, { color: "#C7C7D4" }]}>
+          <View
+            style={s.valueCol}
+            accessible
+            accessibilityLabel={`負債 ${formatTWDSpoken(totalLiabilities)}`}
+          >
+            <Text
+              style={[s.valueNum, { color: LIABILITY_TEXT }]}
+              maxFontSizeMultiplier={HEADER_MAX_FONT_SCALE}
+            >
               {formatCurrency(totalLiabilities)}
             </Text>
-            <Text style={s.valueLabel}>負債</Text>
+            <Text style={s.valueLabel} maxFontSizeMultiplier={HEADER_MAX_FONT_SCALE}>
+              負債
+            </Text>
           </View>
         </View>
 
-        <Text style={s.periodLabel}>{periodLabel}</Text>
+        <Text style={s.periodLabel} maxFontSizeMultiplier={HEADER_MAX_FONT_SCALE}>
+          {periodLabel}
+        </Text>
 
         {/* Trend / allocation / dividends toggle. Free users tapping 配置 or
             股息 go straight to the paywall (decision five of the
@@ -183,7 +217,7 @@ export default function TransactionsScreen() {
           unmounting them, so switching tabs never re-triggers their fetch. */}
       <View style={[s.chartZone, isTablet && { width: wideContentWidth, alignSelf: "center" }]}>
         <View style={[s.tabPane, view !== "trend" && s.hiddenPane]}>
-          <View style={s.rangeRow}>
+          <View style={s.rangeRow} accessibilityRole="radiogroup" accessibilityLabel="走勢區間">
             {RANGES.map((r) => (
               <Pressable
                 key={r.key}
@@ -193,9 +227,20 @@ export default function TransactionsScreen() {
                   range === r.key && s.rangeBtnActive,
                   isHistoryLoading && s.rangeBtnDisabled,
                 ]}
+                // The pills are ~21pt tall; reach 44pt vertically. Sideways
+                // they are only 4pt apart, so no horizontal slop.
+                hitSlop={{ top: 12, bottom: 12 }}
+                accessibilityRole="radio"
+                accessibilityLabel={r.spoken}
+                accessibilityState={{ selected: range === r.key, disabled: isHistoryLoading }}
                 onPress={() => setRange(r.key)}
               >
-                <Text style={[s.rangeText, range === r.key && s.rangeTextActive]}>{r.label}</Text>
+                <Text
+                  style={[s.rangeText, range === r.key && s.rangeTextActive]}
+                  maxFontSizeMultiplier={HEADER_MAX_FONT_SCALE}
+                >
+                  {r.label}
+                </Text>
               </Pressable>
             ))}
           </View>
@@ -243,7 +288,7 @@ const s = StyleSheet.create({
   valueCol: { alignItems: "center" },
   valueNum: { fontSize: 15, fontWeight: "700" },
   valueLabel: { fontSize: 11, color: "#8e8e93" },
-  periodLabel: { fontSize: 11, color: "#c7c7cc" },
+  periodLabel: { fontSize: 11, color: "#6e6e73" },
   chartZone: {
     flex: 1,
     paddingHorizontal: 30,
@@ -258,7 +303,7 @@ const s = StyleSheet.create({
   rangeBtn: { paddingVertical: 4, paddingHorizontal: 12, borderRadius: 12 },
   rangeBtnActive: { backgroundColor: "#e5e5ea" },
   rangeBtnDisabled: { opacity: 0.4 },
-  rangeText: { fontSize: 11, fontWeight: "600", color: "#c7c7cc" },
+  rangeText: { fontSize: 11, fontWeight: "600", color: "#6e6e73" },
   rangeTextActive: { color: "#1c1c1e" },
   chartLoading: { flex: 1, alignItems: "center", justifyContent: "center" },
   tabPane: { flex: 1 },
