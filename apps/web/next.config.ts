@@ -32,9 +32,52 @@ const withPWA = withPWAInit({
   },
 });
 
+// Hosts are listed per directive so a future XSS or a compromised third-party
+// script can't send data, or load an image carrying it, anywhere else.
+// Development adds what only `next dev` and Clerk's development instance need
+// (eval for fast refresh, HMR websockets, *.clerk.accounts.dev).
+function contentSecurityPolicy(dev: boolean): string {
+  const clerkDev = dev ? " https://*.clerk.accounts.dev" : "";
+  return [
+    "default-src 'self'",
+    `script-src 'self' 'unsafe-inline'${dev ? " 'unsafe-eval'" : ""} https://clerk.arasasset.com https://clerk-telemetry.com${clerkDev} https://challenges.cloudflare.com https://www.googletagmanager.com`,
+    "style-src 'self' 'unsafe-inline'",
+    // Clerk avatars and provider icons, plus GA's pixel fallback. Everything
+    // else (logos, landing shots) is served from this origin.
+    "img-src 'self' data: blob: https://img.clerk.com https://www.googletagmanager.com https://*.google-analytics.com",
+    "font-src 'self' data:",
+    `connect-src 'self'${dev ? " ws: wss:" : ""} https://openapi.twse.com.tw https://clerk.arasasset.com https://clerk.com${clerkDev} https://clerk-telemetry.com https://img.clerk.com https://*.ingest.sentry.io https://*.ingest.us.sentry.io https://*.ingest.de.sentry.io https://www.googletagmanager.com https://www.google-analytics.com https://*.google-analytics.com https://*.analytics.google.com`,
+    "frame-src https://clerk.arasasset.com https://challenges.cloudflare.com",
+    "frame-ancestors 'none'",
+    "worker-src blob: 'self'",
+    "object-src 'none'",
+    "base-uri 'self'",
+    "form-action 'self'",
+  ].join("; ");
+}
+
+// ara-s-web.vercel.app served a full duplicate of the site. It is also the
+// app's API host (EXPO_PUBLIC_API_URL) and one of its associated domains, so
+// only pages move: /api/* must stay (a cross-origin redirect drops the
+// Authorization header and every installed app would stop working), and
+// /.well-known/* must stay (Apple refuses an apple-app-site-association that
+// redirects).
+const LEGACY_HOST = "ara-s-web.vercel.app";
+const CANONICAL_ORIGIN = "https://arasasset.com";
+
 const nextConfig = {
   experimental: {
     taint: true,
+  },
+  async redirects() {
+    return [
+      {
+        source: "/:path((?!api/|\\.well-known/).*)",
+        has: [{ type: "host" as const, value: LEGACY_HOST }],
+        destination: `${CANONICAL_ORIGIN}/:path`,
+        permanent: true,
+      },
+    ];
   },
   async headers() {
     return [
@@ -52,21 +95,7 @@ const nextConfig = {
           },
           {
             key: "Content-Security-Policy",
-            value: [
-              "default-src 'self'",
-              process.env.NODE_ENV === "development"
-                ? "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://clerk.arasasset.com https://clerk-telemetry.com https://*.clerk.accounts.dev https://challenges.cloudflare.com https://www.googletagmanager.com"
-                : "script-src 'self' 'unsafe-inline' https://clerk.arasasset.com https://clerk-telemetry.com https://*.clerk.accounts.dev https://challenges.cloudflare.com https://www.googletagmanager.com",
-              "style-src 'self' 'unsafe-inline'",
-              "img-src 'self' data: https:",
-              "font-src 'self' data:",
-              "connect-src 'self' ws: wss: https://openapi.twse.com.tw https://clerk.arasasset.com https://clerk.com https://*.clerk.accounts.dev https://clerk-telemetry.com https://img.clerk.com https://*.ingest.sentry.io https://*.ingest.us.sentry.io https://*.ingest.de.sentry.io https://www.googletagmanager.com https://www.google-analytics.com https://*.google-analytics.com https://*.analytics.google.com",
-              "frame-src https://clerk.arasasset.com https://challenges.cloudflare.com",
-              "worker-src blob: 'self'",
-              "object-src 'none'",
-              "base-uri 'self'",
-              "form-action 'self'",
-            ].join("; "),
+            value: contentSecurityPolicy(process.env.NODE_ENV === "development"),
           },
         ],
       },
@@ -98,4 +127,11 @@ export default withSentryConfig(withPWA(nextConfig), {
   ...(process.env.SENTRY_AUTH_TOKEN ? { authToken: process.env.SENTRY_AUTH_TOKEN } : {}),
   silent: true,
   webpack: { treeshake: { removeDebugLogging: true } },
+  // Session Replay isn't used; keep its code out of every page's bundle.
+  bundleSizeOptimizations: {
+    excludeDebugStatements: true,
+    excludeReplayIframe: true,
+    excludeReplayShadowDom: true,
+    excludeReplayWorker: true,
+  },
 });
