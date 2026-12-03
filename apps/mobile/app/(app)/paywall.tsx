@@ -65,9 +65,12 @@ const PREVIEW_PLANS: PlanOption[] = [
   { id: "preview_monthly", label: "月繳", priceString: "NT$30 / 月", bestValue: false },
 ];
 
-const PRIVACY_URL = "https://ara-s-web.vercel.app/privacy";
-const TERMS_URL = "https://ara-s-web.vercel.app/terms";
-const SUPPORT_URL = "https://ara-s-web.vercel.app/support";
+// The canonical domain, not ara-s-web.vercel.app: that host serves the same
+// pages but is the API host too, so it can't simply redirect. Both serve the
+// same AASA, which keeps these paths out of the app's universal links.
+const PRIVACY_URL = "https://arasasset.com/privacy";
+const TERMS_URL = "https://arasasset.com/terms";
+const SUPPORT_URL = "https://arasasset.com/support";
 
 // Apple guideline 3.1.2 requires auto-renewable subscription paywalls to state
 // that the subscription renews automatically and how to cancel, next to the
