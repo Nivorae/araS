@@ -291,7 +291,7 @@ export function InsuranceFormPage({ open, onClose, onSaved, categoryColor, editI
                     }}
                     placeholder="輸入保險公司名稱"
                     aria-label="保險公司"
-                    className="ml-4 min-w-0 flex-1 bg-transparent text-right text-[15px] text-[#1c1c1e] outline-none placeholder:text-[#c7c7cc]"
+                    className="ml-4 min-w-0 flex-1 bg-transparent text-right text-[16px] text-[#1c1c1e] outline-none placeholder:text-[#c7c7cc]"
                   />
                 </div>
                 <button
@@ -314,6 +314,7 @@ export function InsuranceFormPage({ open, onClose, onSaved, categoryColor, editI
             <div className="flex items-center justify-between px-5 py-4">
               <p className="text-[15px] font-medium text-[#1c1c1e]">被保人</p>
               <input
+                aria-label="被保人"
                 type="text"
                 value={insuredName}
                 onChange={(e) => {
@@ -321,7 +322,7 @@ export function InsuranceFormPage({ open, onClose, onSaved, categoryColor, editI
                   setErrors(({ insuredName: _dropped, ...rest }) => rest);
                 }}
                 placeholder="本人"
-                className="ml-4 min-w-0 flex-1 bg-transparent text-right text-[15px] text-[#1c1c1e] outline-none placeholder:text-[#c7c7cc]"
+                className="ml-4 min-w-0 flex-1 bg-transparent text-right text-[16px] text-[#1c1c1e] outline-none placeholder:text-[#c7c7cc]"
               />
             </div>
             {errors.insuredName && (
@@ -332,11 +333,12 @@ export function InsuranceFormPage({ open, onClose, onSaved, categoryColor, editI
             <div className="flex items-center justify-between px-5 py-4">
               <p className="text-[15px] font-medium text-[#1c1c1e]">保單名稱</p>
               <input
+                aria-label="保單名稱"
                 type="text"
                 value={policyName}
                 onChange={(e) => setPolicyName(e.target.value)}
                 placeholder="選填"
-                className="ml-4 min-w-0 flex-1 bg-transparent text-right text-[15px] text-[#1c1c1e] outline-none placeholder:text-[#c7c7cc]"
+                className="ml-4 min-w-0 flex-1 bg-transparent text-right text-[16px] text-[#1c1c1e] outline-none placeholder:text-[#c7c7cc]"
               />
             </div>
             <div className="mx-5 h-px bg-[#f2f2f7]" />
@@ -344,11 +346,12 @@ export function InsuranceFormPage({ open, onClose, onSaved, categoryColor, editI
             <div className="flex items-center justify-between px-5 py-4">
               <p className="text-[15px] font-medium text-[#1c1c1e]">保單號碼</p>
               <input
+                aria-label="保單號碼"
                 type="text"
                 value={policyNumber}
                 onChange={(e) => setPolicyNumber(e.target.value)}
                 placeholder="選填"
-                className="ml-4 min-w-0 flex-1 bg-transparent text-right text-[15px] text-[#1c1c1e] outline-none placeholder:text-[#c7c7cc]"
+                className="ml-4 min-w-0 flex-1 bg-transparent text-right text-[16px] text-[#1c1c1e] outline-none placeholder:text-[#c7c7cc]"
               />
             </div>
             <div className="mx-5 h-px bg-[#f2f2f7]" />
@@ -362,12 +365,13 @@ export function InsuranceFormPage({ open, onClose, onSaved, categoryColor, editI
             <div className="flex items-center justify-between px-5 py-4">
               <p className="text-[15px] font-medium text-[#1c1c1e]">繳費年期（年）</p>
               <input
+                aria-label="繳費年期（年）"
                 type="number"
                 value={paymentTermYears}
                 onChange={(e) => setPaymentTermYears(e.target.value)}
                 placeholder="選填"
                 min="1"
-                className="ml-4 w-20 bg-transparent text-right text-[15px] text-[#1c1c1e] outline-none placeholder:text-[#c7c7cc]"
+                className="ml-4 w-20 bg-transparent text-right text-[16px] text-[#1c1c1e] outline-none placeholder:text-[#c7c7cc]"
               />
             </div>
             <div className="mx-5 h-px bg-[#f2f2f7]" />
@@ -375,11 +379,12 @@ export function InsuranceFormPage({ open, onClose, onSaved, categoryColor, editI
             <div className="flex items-center justify-between px-5 py-4">
               <p className="text-[15px] font-medium text-[#1c1c1e]">保障期間</p>
               <input
+                aria-label="保障期間"
                 type="text"
                 value={coveragePeriod}
                 onChange={(e) => setCoveragePeriod(e.target.value)}
                 placeholder="終身／定期到 X 歲"
-                className="ml-4 min-w-0 flex-1 bg-transparent text-right text-[15px] text-[#1c1c1e] outline-none placeholder:text-[#c7c7cc]"
+                className="ml-4 min-w-0 flex-1 bg-transparent text-right text-[16px] text-[#1c1c1e] outline-none placeholder:text-[#c7c7cc]"
               />
             </div>
             <div className="mx-5 h-px bg-[#f2f2f7]" />
@@ -387,12 +392,13 @@ export function InsuranceFormPage({ open, onClose, onSaved, categoryColor, editI
             <div className="flex items-center justify-between px-5 py-4">
               <p className="text-[15px] font-medium text-[#1c1c1e]">年繳保費</p>
               <input
+                aria-label="年繳保費"
                 type="number"
                 value={annualPremium}
                 onChange={(e) => setAnnualPremium(e.target.value)}
                 placeholder="選填"
                 min="0"
-                className="ml-4 w-24 bg-transparent text-right text-[15px] text-[#1c1c1e] outline-none placeholder:text-[#c7c7cc]"
+                className="ml-4 w-24 bg-transparent text-right text-[16px] text-[#1c1c1e] outline-none placeholder:text-[#c7c7cc]"
               />
             </div>
           </div>
@@ -408,21 +414,23 @@ export function InsuranceFormPage({ open, onClose, onSaved, categoryColor, editI
                   <div key={item.key} className="flex items-center gap-3 py-2">
                     {insuranceType === "OTHER" ? (
                       <input
+                        aria-label="保障名稱"
                         type="text"
                         value={item.label}
                         onChange={(e) => updateCoverageLabel(item.key, e.target.value)}
                         placeholder="保障名稱"
-                        className="min-w-0 flex-1 border-b border-[#e5e5ea] bg-transparent py-1 text-[14px] text-[#1c1c1e] outline-none placeholder:text-[#c7c7cc]"
+                        className="min-w-0 flex-1 border-b border-[#e5e5ea] bg-transparent py-1 text-[16px] text-[#1c1c1e] outline-none placeholder:text-[#c7c7cc]"
                       />
                     ) : (
                       <p className="flex-1 truncate text-[14px] text-[#1c1c1e]">{item.label}</p>
                     )}
                     <input
+                      aria-label={`${item.label || "保障"}金額`}
                       type="number"
                       value={item.valueStr}
                       onChange={(e) => updateCoverageValue(item.key, e.target.value)}
                       placeholder="0"
-                      className="w-24 border-b border-[#e5e5ea] bg-transparent py-1 text-right text-[15px] text-[#1c1c1e] outline-none placeholder:text-[#c7c7cc]"
+                      className="w-24 border-b border-[#e5e5ea] bg-transparent py-1 text-right text-[16px] text-[#1c1c1e] outline-none placeholder:text-[#c7c7cc]"
                     />
                     <button onClick={() => removeCoverage(item.key)}>
                       <X size={16} className="text-[#8e8e93]" />

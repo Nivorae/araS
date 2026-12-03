@@ -300,6 +300,7 @@ export function DividendForm({
               每股股利{isTWD ? "（TWD）" : "（報價幣別）"}
             </label>
             <input
+              aria-label="每股股利"
               type="number"
               value={perShareStr}
               onChange={(e) => {
@@ -307,10 +308,11 @@ export function DividendForm({
                 setError(null);
               }}
               placeholder="例如 4.5"
-              className="w-full rounded-[10px] border border-[#e5e5ea] px-3 py-2.5 text-[15px] text-[#1c1c1e] outline-none"
+              className="w-full rounded-[10px] border border-[#e5e5ea] px-3 py-2.5 text-[16px] text-[#1c1c1e] outline-none"
             />
             <label className="mt-3 mb-1.5 block text-[13px] text-[#8e8e93]">股數</label>
             <input
+              aria-label="股數"
               type="number"
               value={sharesStr}
               onChange={(e) => {
@@ -318,13 +320,14 @@ export function DividendForm({
                 setError(null);
               }}
               placeholder="持股數"
-              className="w-full rounded-[10px] border border-[#e5e5ea] px-3 py-2.5 text-[15px] text-[#1c1c1e] outline-none"
+              className="w-full rounded-[10px] border border-[#e5e5ea] px-3 py-2.5 text-[16px] text-[#1c1c1e] outline-none"
             />
           </>
         ) : (
           <>
             <label className="mt-3 mb-1.5 block text-[13px] text-[#8e8e93]">總金額（TWD）</label>
             <input
+              aria-label="總金額（TWD）"
               type="number"
               value={amountStr}
               onChange={(e) => {
@@ -332,7 +335,7 @@ export function DividendForm({
                 setError(null);
               }}
               placeholder="實收總額"
-              className="w-full rounded-[10px] border border-[#e5e5ea] px-3 py-2.5 text-[15px] text-[#1c1c1e] outline-none"
+              className="w-full rounded-[10px] border border-[#e5e5ea] px-3 py-2.5 text-[16px] text-[#1c1c1e] outline-none"
             />
           </>
         )}
@@ -405,6 +408,7 @@ export function DividendForm({
 
         <label className="mt-3 mb-1.5 block text-[13px] text-[#8e8e93]">備註</label>
         <input
+          aria-label="備註"
           type="text"
           value={note}
           onChange={(e) => {
@@ -412,7 +416,7 @@ export function DividendForm({
             setError(null);
           }}
           placeholder="選填"
-          className="w-full rounded-[10px] border border-[#e5e5ea] px-3 py-2.5 text-[15px] text-[#1c1c1e] outline-none"
+          className="w-full rounded-[10px] border border-[#e5e5ea] px-3 py-2.5 text-[16px] text-[#1c1c1e] outline-none"
         />
 
         {error && <p className="mt-3 text-[13px] text-[#ff3b30]">{error}</p>}

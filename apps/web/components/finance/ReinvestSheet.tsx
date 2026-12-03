@@ -147,13 +147,14 @@ export function ReinvestSheet({
 
       <label className="mb-1.5 block text-[13px] text-[#8e8e93]">再投資金額（TWD）</label>
       <input
+        aria-label="再投資金額（TWD）"
         type="number"
         value={amountStr}
         onChange={(e) => {
           setAmountStr(e.target.value);
           setError(null);
         }}
-        className="w-full rounded-[10px] border border-[#e5e5ea] px-3 py-2.5 text-[15px] text-[#1c1c1e] outline-none"
+        className="w-full rounded-[10px] border border-[#e5e5ea] px-3 py-2.5 text-[16px] text-[#1c1c1e] outline-none"
       />
 
       <label className="mt-3 mb-1.5 block text-[13px] text-[#8e8e93]">
@@ -161,6 +162,7 @@ export function ReinvestSheet({
         {priceLoading ? "（讀取現價中…）" : ""}
       </label>
       <input
+        aria-label="買入價格（TWD）"
         type="number"
         value={priceStr}
         onChange={(e) => {
@@ -168,7 +170,7 @@ export function ReinvestSheet({
           setError(null);
         }}
         placeholder="抓不到現價時請手動填入"
-        className="w-full rounded-[10px] border border-[#e5e5ea] px-3 py-2.5 text-[15px] text-[#1c1c1e] outline-none"
+        className="w-full rounded-[10px] border border-[#e5e5ea] px-3 py-2.5 text-[16px] text-[#1c1c1e] outline-none"
       />
       {!isTWD && fxLoading && <p className="mt-1 text-[12px] text-[#8e8e93]">正在讀取匯率…</p>}
       {quoteHint && <p className="mt-1 text-[12px] text-[#8e8e93]">{quoteHint}</p>}

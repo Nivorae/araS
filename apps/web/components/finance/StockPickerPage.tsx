@@ -277,7 +277,7 @@ export function StockPickerPage({ open, onClose, onSelect, market, holdings = []
             placeholder={isRemote ? "輸入代號或名稱，例如 VWRA、0700、7203" : "搜尋代碼或名稱"}
             aria-label="搜尋股票"
             autoCapitalize="none"
-            className="min-w-0 flex-1 bg-transparent text-[15px] text-[#1c1c1e] outline-none placeholder:text-[#c7c7cc]"
+            className="min-w-0 flex-1 bg-transparent text-[16px] text-[#1c1c1e] outline-none placeholder:text-[#c7c7cc]"
           />
           {query.length > 0 && (
             <button onClick={() => setQuery("")} aria-label="清除" className="cursor-pointer">

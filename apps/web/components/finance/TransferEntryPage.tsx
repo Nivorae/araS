@@ -131,24 +131,26 @@ export function TransferEntryPage({ open, entry, onClose, onDone }: Props) {
             <div className="flex items-center justify-between px-4 py-3.5">
               <p className="text-[15px] text-[#1c1c1e]">轉帳金額</p>
               <input
+                aria-label="轉帳金額"
                 type="text"
                 inputMode="numeric"
                 value={formatThousands(amount)}
                 onChange={(e) => setAmount(toIntegerDigits(e.target.value))}
                 placeholder="0"
-                className="ml-4 min-w-0 flex-1 bg-transparent text-right text-[15px] text-[#1c1c1e] outline-none placeholder:text-[#c7c7cc]"
+                className="ml-4 min-w-0 flex-1 bg-transparent text-right text-[16px] text-[#1c1c1e] outline-none placeholder:text-[#c7c7cc]"
               />
             </div>
             <div className="mx-4 h-px bg-[#f2f2f7]" />
             <div className="flex items-center justify-between px-4 py-3.5">
               <p className="text-[15px] text-[#1c1c1e]">手續費（選填）</p>
               <input
+                aria-label="手續費（選填）"
                 type="text"
                 inputMode="numeric"
                 value={formatThousands(fee)}
                 onChange={(e) => setFee(toIntegerDigits(e.target.value))}
                 placeholder="0"
-                className="ml-4 min-w-0 flex-1 bg-transparent text-right text-[15px] text-[#1c1c1e] outline-none placeholder:text-[#c7c7cc]"
+                className="ml-4 min-w-0 flex-1 bg-transparent text-right text-[16px] text-[#1c1c1e] outline-none placeholder:text-[#c7c7cc]"
               />
             </div>
             <div className="mx-4 h-px bg-[#f2f2f7]" />
@@ -160,12 +162,13 @@ export function TransferEntryPage({ open, entry, onClose, onDone }: Props) {
             <div className="flex items-center justify-between px-4 py-3.5">
               <p className="text-[15px] text-[#1c1c1e]">備註</p>
               <input
+                aria-label="備註"
                 type="text"
                 value={note}
                 onChange={(e) => setNote(e.target.value.slice(0, 200))}
                 placeholder="選填"
                 maxLength={200}
-                className="ml-4 min-w-0 flex-1 bg-transparent text-right text-[15px] text-[#1c1c1e] outline-none placeholder:text-[#c7c7cc]"
+                className="ml-4 min-w-0 flex-1 bg-transparent text-right text-[16px] text-[#1c1c1e] outline-none placeholder:text-[#c7c7cc]"
               />
             </div>
           </div>

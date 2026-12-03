@@ -92,7 +92,7 @@ export function FxCalculatorSheet({ open, onClose, quoteCurrency, quoteFxRate, o
             onFocus={() => setPickerOpen(false)}
             placeholder="0"
             aria-label="外幣金額"
-            className="min-w-0 flex-1 rounded-[10px] border border-[#e5e5ea] px-3 py-2.5 text-[15px] text-[#1c1c1e] outline-none placeholder:text-[#c7c7cc]"
+            className="min-w-0 flex-1 rounded-[10px] border border-[#e5e5ea] px-3 py-2.5 text-[16px] text-[#1c1c1e] outline-none placeholder:text-[#c7c7cc]"
           />
           <button
             type="button"
@@ -159,7 +159,7 @@ export function FxCalculatorSheet({ open, onClose, quoteCurrency, quoteFxRate, o
             disabled={rateLoading}
             placeholder="請輸入匯率"
             aria-label="匯率"
-            className="min-w-0 flex-1 rounded-[10px] border border-[#e5e5ea] px-3 py-2.5 text-[15px] text-[#1c1c1e] outline-none placeholder:text-[#c7c7cc] disabled:bg-[#fafafa]"
+            className="min-w-0 flex-1 rounded-[10px] border border-[#e5e5ea] px-3 py-2.5 text-[16px] text-[#1c1c1e] outline-none placeholder:text-[#c7c7cc] disabled:bg-[#fafafa]"
           />
           {rateLoading && (
             <span className="text-[#8e8e93]">
