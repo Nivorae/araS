@@ -30,6 +30,15 @@ const CACHE_MS = 12 * 60 * 60 * 1000;
 /** 整包下載＋解析要花好幾秒，預設的 5 秒 timeout 太短。 */
 const FETCH_TIMEOUT_MS = 30_000;
 
+/** 境外那包約 8MB；上限留餘裕，但不讓異常的回應無限制地吃記憶體。 */
+const MAX_DOWNLOAD_BYTES = 32 * 1024 * 1024;
+
+/**
+ * 來源掛掉時，5 分鐘內不再重新下載。否則來源故障的那段時間，每個請求都會再拉一次
+ * 8MB 的檔案。
+ */
+const FAILURE_BACKOFF_MS = 5 * 60 * 1000;
+
 export interface FundRecord {
   code: string;
   name: string;
@@ -167,12 +176,14 @@ export class FundsService {
   // 同一個 instance 上的併發請求共用同一次下載，不然冷啟動時的兩個查詢會各拉
   // 一份 8MB。
   private inflight = new Map<string, Promise<CacheEntry>>();
+  private failedAt = new Map<string, number>();
 
   /** 測試用：清掉記憶體快取。 */
   resetCache(): void {
     this.onshore = null;
     this.offshore = null;
     this.inflight.clear();
+    this.failedAt.clear();
   }
 
   private fresh(entry: CacheEntry | null): boolean {
@@ -186,6 +197,11 @@ export class FundsService {
     const pending = this.inflight.get(source);
     if (pending) return pending;
 
+    const failedAt = this.failedAt.get(source);
+    if (failedAt !== undefined && Date.now() - failedAt < FAILURE_BACKOFF_MS) {
+      throw new Error(`${source} fund NAV source failed recently; not retrying yet`);
+    }
+
     const task = (async () => {
       const records = source === "onshore" ? await this.fetchOnshore() : await this.fetchOffshore();
       const entry: CacheEntry = {
@@ -194,15 +210,24 @@ export class FundsService {
       };
       if (source === "onshore") this.onshore = entry;
       else this.offshore = entry;
+      this.failedAt.delete(source);
       return entry;
-    })().finally(() => this.inflight.delete(source));
+    })()
+      .catch((e: unknown) => {
+        this.failedAt.set(source, Date.now());
+        throw e;
+      })
+      .finally(() => this.inflight.delete(source));
 
     this.inflight.set(source, task);
     return task;
   }
 
   private async fetchOnshore(): Promise<FundRecord[]> {
-    const res = await fetchWithRetry(SITCA_NAV_CSV, undefined, { timeoutMs: FETCH_TIMEOUT_MS });
+    const res = await fetchWithRetry(SITCA_NAV_CSV, undefined, {
+      timeoutMs: FETCH_TIMEOUT_MS,
+      maxBytes: MAX_DOWNLOAD_BYTES,
+    });
     if (!res.ok) throw new Error(`SITCA responded ${res.status}`);
     return parseOnshoreCsv(await res.text());
   }
@@ -210,6 +235,7 @@ export class FundsService {
   private async fetchOffshore(): Promise<FundRecord[]> {
     const res = await fetchWithRetry(TDCC_OFFSHORE_NAV, undefined, {
       timeoutMs: FETCH_TIMEOUT_MS,
+      maxBytes: MAX_DOWNLOAD_BYTES,
     });
     if (!res.ok) throw new Error(`TDCC responded ${res.status}`);
     return parseOffshoreJson(await res.json());

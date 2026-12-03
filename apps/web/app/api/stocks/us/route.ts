@@ -106,6 +106,41 @@ const COMMON_ETFS: { code: string; name: string }[] = [
 // variable would not be — each cold instance has its own memory).
 const CACHE_SECONDS = 24 * 60 * 60; // 24 hours (list changes rarely)
 
+// The SEC file is ~10k rows; parsing, merging and sorting it on every call made
+// this the cheapest way to burn CPU per request. The finished list is kept per
+// instance for as long as the raw file is cached.
+let built: { at: number; list: { code: string; name: string }[] } | null = null;
+
+async function buildList(): Promise<{ code: string; name: string }[] | null> {
+  if (built && Date.now() - built.at < CACHE_SECONDS * 1000) return built.list;
+
+  const res = await fetchWithRetry(
+    SEC_TICKERS_URL,
+    {
+      next: { revalidate: CACHE_SECONDS },
+      headers: { "User-Agent": "araS-finance-app contact@example.com" },
+    },
+    { maxBytes: 16 * 1024 * 1024 }
+  );
+  if (!res.ok) return null;
+
+  const raw: Record<string, { cik_str: number; ticker: string; title: string }> = await res.json();
+
+  const secStocks = Object.values(raw)
+    .map((item) => ({
+      code: item.ticker?.toUpperCase() ?? "",
+      name: item.title ?? "",
+    }))
+    .filter((s) => s.code && s.name);
+
+  const secCodes = new Set(secStocks.map((s) => s.code));
+  const list = [...secStocks, ...COMMON_ETFS.filter((etf) => !secCodes.has(etf.code))].sort(
+    (a, b) => a.code.localeCompare(b.code)
+  );
+  built = { at: Date.now(), list };
+  return list;
+}
+
 export async function GET() {
   const { userId } = await auth();
   if (!userId) {
@@ -113,31 +148,14 @@ export async function GET() {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
   try {
-    const res = await fetchWithRetry(SEC_TICKERS_URL, {
-      next: { revalidate: CACHE_SECONDS },
-      headers: { "User-Agent": "araS-finance-app contact@example.com" },
-    });
-
-    if (!res.ok) {
+    const list = await buildList();
+    if (!list) {
       return NextResponse.json({ error: "Failed to fetch" }, { status: 502 });
     }
-
-    const raw: Record<string, { cik_str: number; ticker: string; title: string }> =
-      await res.json();
-
-    const secStocks = Object.values(raw)
-      .map((item) => ({
-        code: item.ticker?.toUpperCase() ?? "",
-        name: item.title ?? "",
-      }))
-      .filter((s) => s.code && s.name);
-
-    const secCodes = new Set(secStocks.map((s) => s.code));
-    const merged = [...secStocks, ...COMMON_ETFS.filter((etf) => !secCodes.has(etf.code))].sort(
-      (a, b) => a.code.localeCompare(b.code)
-    );
-
-    return NextResponse.json(merged);
+    // The same list for everyone, so the client may keep it for an hour.
+    return NextResponse.json(list, {
+      headers: { "Cache-Control": "private, max-age=3600" },
+    });
   } catch {
     return NextResponse.json({ error: "Failed to fetch" }, { status: 502 });
   }

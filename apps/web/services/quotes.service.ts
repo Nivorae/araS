@@ -21,16 +21,19 @@ interface YahooChartResponse {
 const QUOTE_CACHE_SECONDS = 30;
 
 // Yahoo's chart API is undocumented/unofficial (no key, no SLA) — a fallback
-// below covers plain US tickers and crypto. TW stocks (".TW"), FX pairs ("=X"),
-// and commodity futures ("=F") have no free equivalent and stay Yahoo-only.
-function isTaiwanStock(symbol: string): boolean {
-  return symbol.endsWith(".TW");
-}
+// below covers plain US tickers and crypto. Everything else (TW listings, other
+// exchanges, FX pairs, futures, indices) has no free equivalent and stays
+// Yahoo-only.
 function isCrypto(symbol: string): boolean {
   return symbol.endsWith("-USD");
 }
-function isFxOrFuture(symbol: string): boolean {
-  return symbol.endsWith("=X") || symbol.endsWith("=F");
+// A US listing as Yahoo spells it: letters and digits, with "-" for share
+// classes (BRK-B). Any exchange suffix (2330.TWO, 7203.T, VOD.L), index (^TWII)
+// or "=" pair belongs to another market. Finnhub's quote carries no currency
+// and its free tier covers US listings only, so sending those to it labelled a
+// yen or pound price as USD.
+function isUsTicker(symbol: string): boolean {
+  return /^[A-Z][A-Z0-9-]{0,9}$/.test(symbol);
 }
 
 // Every distinct symbol string is its own upstream fetch and Data Cache entry,
@@ -115,9 +118,9 @@ export class QuotesService {
   }
 
   private async fetchFallback(symbol: string): Promise<Quote | null> {
-    if (isTaiwanStock(symbol) || isFxOrFuture(symbol)) return null;
     if (isCrypto(symbol)) return this.fetchFromCoinGecko(symbol);
-    return this.fetchFromFinnhub(symbol);
+    if (isUsTicker(symbol)) return this.fetchFromFinnhub(symbol);
+    return null;
   }
 
   private async fetchFromFinnhub(symbol: string): Promise<Quote | null> {
