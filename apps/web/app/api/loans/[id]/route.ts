@@ -1,6 +1,6 @@
 import { NextRequest } from "next/server";
 import { auth } from "@clerk/nextjs/server";
-import { UpdateLoanSchema } from "@repo/shared";
+import { LOAN_GRACE_MESSAGE, UpdateLoanSchema } from "@repo/shared";
 import { loansService } from "@/services/loans.service";
 import { ok, err, handleError } from "@/lib/api-response";
 import { logSecurityEvent } from "@/lib/security-log";
@@ -38,6 +38,12 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
       return err("NOT_FOUND", "Loan not found", 404);
     }
     const data = UpdateLoanSchema.parse(await req.json());
+    // The schedule divides by (term − grace); an edit may send only one side.
+    const termMonths = data.termMonths ?? existing.termMonths;
+    const graceMonths = data.gracePeriodMonths ?? existing.gracePeriodMonths;
+    if (graceMonths >= termMonths) {
+      return err("VALIDATION_ERROR", LOAN_GRACE_MESSAGE, 400);
+    }
     const loan = await loansService.update(existing.id, data, userId);
     return ok(loan);
   } catch (e) {

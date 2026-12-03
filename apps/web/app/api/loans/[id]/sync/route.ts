@@ -1,13 +1,14 @@
 import { NextRequest } from "next/server";
 import { auth } from "@clerk/nextjs/server";
 import { z } from "zod";
+import { MAX_AMOUNT, MAX_LOAN_TERM_MONTHS } from "@repo/shared";
 import { loansService } from "@/services/loans.service";
 import { ok, err, handleError } from "@/lib/api-response";
 import { logSecurityEvent } from "@/lib/security-log";
 
 const SyncBodySchema = z.object({
-  manualBalance: z.number().min(0).optional(),
-  overrideTermMonths: z.number().int().positive().optional(),
+  manualBalance: z.number().finite().min(0).max(MAX_AMOUNT).optional(),
+  overrideTermMonths: z.number().int().positive().max(MAX_LOAN_TERM_MONTHS).optional(),
 });
 
 export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
