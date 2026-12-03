@@ -51,6 +51,31 @@ export function clearNetWorthHistoryInFlight(): void {
 // 確認「現在」跟「發請求時」是同一個狀態，否則真實資料會蓋掉示範資料（或反過來）。
 const currentGeneration = () => useDemoStore.getState().generation;
 
+// The home screen shows a failed first load's message on its retry card. ApiError
+// messages are zh-TW already (network, server unreachable, validation); an English
+// server fallback ("Internal server error", "Unauthorized") or a raw JS error is
+// not, so those get the generic line.
+const CJK = /[㐀-鿿]/;
+function loadErrorMessage(e: unknown): string {
+  return e instanceof Error && CJK.test(e.message) ? e.message : "資料載入失敗，請稍後再試";
+}
+
+// PUT /api/entries/:id and the transfer endpoint answer with the bare Entry row:
+// no `loan` or `insurance`, which only the list endpoint joins in. Neither request
+// can change those relations, so keep the stored ones — a loan entry that lost its
+// `loan` would open ✏️ as an empty create form, and saving that POSTs a second
+// loan. `units` is left as the response has it: after a purchase record the
+// stored count is stale, and pricing the holding with it would be wrong.
+function keepRelations(updated: Entry): Entry {
+  const stored = useFinanceStore.getState().entries.find((e) => e.id === updated.id);
+  if (!stored) return updated;
+  return {
+    ...updated,
+    loan: updated.loan ?? stored.loan ?? null,
+    insurance: updated.insurance ?? stored.insurance ?? null,
+  };
+}
+
 export function useFinanceActions() {
   const api = useApi();
 
@@ -101,7 +126,7 @@ export function useFinanceActions() {
       void processRecurrencesInBackground();
     } catch (e) {
       if (currentGeneration() !== generation) return;
-      setError(e instanceof Error ? e.message : "Failed to load data");
+      setError(loadErrorMessage(e));
     } finally {
       // 過期的請求不碰 loading：那是新狀態的 fetchAll 在管的。
       if (currentGeneration() === generation) useFinanceStore.getState().setLoading(false);
@@ -180,7 +205,7 @@ export function useFinanceActions() {
   const updateEntry = useCallback(
     async (id: string, data: UpdateEntry) => {
       const entry = await api.put<Entry>(`/api/entries/${id}`, data);
-      useFinanceStore.getState().updateEntryLocal(id, entry);
+      useFinanceStore.getState().updateEntryLocal(id, keepRelations(entry));
       return entry;
     },
     [api]
@@ -204,7 +229,10 @@ export function useFinanceActions() {
   const transferEntry = useCallback(
     async (data: TransferEntry) => {
       const result = await api.post<TransferResult>("/api/entries/transfer", data);
-      useFinanceStore.getState().updateEntriesLocal([result.from, result.to]);
+      // Paying into a loan is a repayment now, so the target is often a loan.
+      useFinanceStore
+        .getState()
+        .updateEntriesLocal([keepRelations(result.from), keepRelations(result.to)]);
       return result;
     },
     [api]

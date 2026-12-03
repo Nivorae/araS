@@ -57,7 +57,9 @@ const NET_SHIFT_RATIO = COLLAPSED_DROP_RATIO / 2;
 export default function AssetsScreen() {
   const router = useRouter();
   const { isTablet, contentWidth } = useResponsive();
-  const { entries, loading } = useFinanceStore();
+  const entries = useFinanceStore((state) => state.entries);
+  const loading = useFinanceStore((state) => state.loading);
+  const loadError = useFinanceStore((state) => state.error);
   const { fetchAll } = useFinanceActions();
   const [hideBalance, setHideBalance] = useState(false);
   const [isCardExpanded, setIsCardExpanded] = useState(false);
@@ -161,18 +163,56 @@ export default function AssetsScreen() {
     );
   }
 
+  // Both states below are pull-to-refreshable. A refresh flips them to the
+  // spinner above (loading with no entries) until the result is in.
+  const refreshControl = (
+    <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor="#374254" />
+  );
+
+  // 載入失敗而且手上沒有任何資料：這不是「沒有資產」。秀漩渦會讓人以為資料不見了、
+  // 重新輸入一遍，所以改成說明＋重試。已經有資料時就留著舊資料，不擋畫面。
+  if (loadError && entries.length === 0) {
+    return (
+      <SafeAreaView style={s.root} edges={["top"]}>
+        <ScrollView
+          style={s.flex}
+          contentContainerStyle={s.stateScroll}
+          refreshControl={refreshControl}
+        >
+          <View style={s.errorBox}>
+            <Text style={s.errorTitle}>無法載入資料</Text>
+            <Text style={s.errorDetail}>{loadError}</Text>
+            <TouchableOpacity
+              style={s.retryBtn}
+              onPress={() => void fetchAll()}
+              activeOpacity={0.8}
+              accessibilityRole="button"
+            >
+              <Text style={s.retryText}>重試</Text>
+            </TouchableOpacity>
+          </View>
+        </ScrollView>
+      </SafeAreaView>
+    );
+  }
+
   // 空狀態：整個 body 讓給漩渦動畫，連 Net Worth 區塊一起收掉——沒有任何資料時
   // 那個 $0 只是雜訊，畫面上唯一該存在的動作就是新增第一筆。頂部導覽仍由
   // s.root 的 NAV_CLEARANCE 保留位置。
   if (stackCategories.length === 0) {
     return (
       <SafeAreaView style={s.root} edges={["top"]}>
-        <View style={s.body}>
+        <ScrollView
+          style={s.body}
+          contentContainerStyle={s.stateScroll}
+          showsVerticalScrollIndicator={false}
+          refreshControl={refreshControl}
+        >
           <EmptyAssetsVortex
             onAdd={() => router.push("/entry/new")}
             maxWidth={isTablet ? contentWidth : undefined}
           />
-        </View>
+        </ScrollView>
       </SafeAreaView>
     );
   }
@@ -291,6 +331,26 @@ const s = StyleSheet.create({
   center: { alignItems: "center", justifyContent: "center" },
   flex: { flex: 1 },
   body: { flex: 1, overflow: "hidden" },
+  // Fills the viewport so the vortex / error card can centre in it.
+  stateScroll: { flexGrow: 1 },
+
+  errorBox: {
+    flex: 1,
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 12,
+    paddingHorizontal: 32,
+  },
+  errorTitle: { fontSize: 17, fontWeight: "600", color: "#1c1c1e" },
+  errorDetail: { fontSize: 14, color: "#8e8e93", textAlign: "center" },
+  retryBtn: {
+    marginTop: 8,
+    backgroundColor: "#1c1c1e",
+    borderRadius: 100,
+    paddingHorizontal: 28,
+    paddingVertical: 12,
+  },
+  retryText: { fontSize: 15, fontWeight: "600", color: "#ffffff" },
 
   topZone: { overflow: "hidden" },
   netScroll: { flexGrow: 1, alignItems: "center", justifyContent: "center" },

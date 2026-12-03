@@ -1,9 +1,10 @@
 import { Tabs } from "expo-router";
 import { dismissKeyboardOnTabBlur } from "@/lib/keyboard";
-import { View } from "react-native";
+import { AppState, View } from "react-native";
 import { useAuth } from "@clerk/clerk-expo";
 import { useEffect, useRef, type ComponentProps } from "react";
 import { useFinanceActions } from "@/hooks/useFinanceActions";
+import { useFinanceStore } from "@/store/financeStore";
 import { TopGlassNav } from "@/components/TopGlassNav";
 
 // expo-router 沒有直接匯出 bottom-tabs 的 options 型別，從 Tabs 的 props 取出來
@@ -65,6 +66,19 @@ function DataLoader() {
       fetched.current = true;
       fetchAll();
     }
+  }, [isSignedIn, fetchAll]);
+
+  // The load above runs once per mount. If it failed — launched offline, or iOS
+  // cut the request when the app was backgrounded — try again whenever the app
+  // comes back to the foreground, instead of waiting for 重試 / pull-to-refresh.
+  useEffect(() => {
+    if (!isSignedIn) return;
+    const sub = AppState.addEventListener("change", (next) => {
+      if (next !== "active") return;
+      const { error, loading } = useFinanceStore.getState();
+      if (error && !loading) void fetchAll();
+    });
+    return () => sub.remove();
   }, [isSignedIn, fetchAll]);
 
   return null;
