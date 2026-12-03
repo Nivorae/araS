@@ -74,6 +74,17 @@ async function requireStockEntry(tx: Tx, entryId: string, userId: string) {
   return entry;
 }
 
+/**
+ * 只確認擁有權。修改既有股利用它：股利建立時已經檢查過是股票，之後使用者改了
+ * 項目分類或清掉代號，股利仍然屬於這個項目 —— 不該因此再也改不了金額或備註
+ * （以前會回 409「此項目不是股票」）。
+ */
+async function requireOwnedEntry(tx: Tx, entryId: string, userId: string) {
+  const entry = await tx.entry.findFirst({ where: { id: entryId, userId } });
+  if (!entry) throw new NotFoundError("股票項目不存在");
+  return entry;
+}
+
 async function requireCashEntry(tx: Tx, entryId: string, userId: string) {
   const entry = await tx.entry.findFirst({ where: { id: entryId, userId } });
   if (!entry) throw new NotFoundError("入帳帳戶不存在");
@@ -258,7 +269,7 @@ export class DividendsService {
         throw new ConflictError("已再投資的股利不可修改，請刪除後重新建立");
       }
 
-      const stock = await requireStockEntry(tx, existing.entryId, userId);
+      const stock = await requireOwnedEntry(tx, existing.entryId, userId);
 
       const amount = data.amount ?? Number(existing.amount);
       const payDate = data.payDate ? new Date(data.payDate) : existing.payDate;

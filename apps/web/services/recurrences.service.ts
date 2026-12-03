@@ -162,9 +162,6 @@ export class RecurrencesService {
       where: { id: data.entryId, userId },
     });
     if (!entry) return null;
-    const existing = await prisma.recurrence.count({ where: { userId } });
-    if (existing >= MAX_RECURRENCES_PER_USER) throw new RecurrenceLimitError();
-
     const startDate = new Date(data.startDate);
     const nextRunAt = computeInitialNextRunAt(
       data.frequency as RecurrenceFreq,
@@ -173,22 +170,30 @@ export class RecurrencesService {
       data.dayOfWeek,
       data.monthOfYear
     );
-    const row = await prisma.recurrence.create({
-      data: {
-        userId,
-        entryId: data.entryId,
-        type: data.type,
-        amount: data.amount,
-        category: data.category,
-        source: data.source ?? "daily",
-        note: data.note ?? null,
-        frequency: data.frequency as RecurrenceFreq,
-        dayOfMonth: data.dayOfMonth ?? null,
-        dayOfWeek: data.dayOfWeek ?? null,
-        monthOfYear: data.monthOfYear ?? null,
-        startDate,
-        nextRunAt,
-      },
+    const row = await prisma.$transaction(async (tx) => {
+      // Counted under a per-user lock (released at commit), so parallel
+      // requests can't all see room below the cap and all insert. Its own key:
+      // assertCanCreateEntry's lock is hashtext(userId).
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`recurrence:${userId}`}))`;
+      const existing = await tx.recurrence.count({ where: { userId } });
+      if (existing >= MAX_RECURRENCES_PER_USER) throw new RecurrenceLimitError();
+      return tx.recurrence.create({
+        data: {
+          userId,
+          entryId: data.entryId,
+          type: data.type,
+          amount: data.amount,
+          category: data.category,
+          source: data.source ?? "daily",
+          note: data.note ?? null,
+          frequency: data.frequency as RecurrenceFreq,
+          dayOfMonth: data.dayOfMonth ?? null,
+          dayOfWeek: data.dayOfWeek ?? null,
+          monthOfYear: data.monthOfYear ?? null,
+          startDate,
+          nextRunAt,
+        },
+      });
     });
     return serializeRecurrence(row);
   }

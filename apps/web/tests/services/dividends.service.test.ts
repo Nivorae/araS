@@ -372,6 +372,17 @@ describe("DividendsService.update", () => {
     expect(dividendRow(div.id)).toMatchObject({ bankEntryId: null, bankHistoryId: null });
   });
 
+  it("still edits a dividend after its entry stopped being a stock", async () => {
+    const div = await createWithBank();
+    const stock = fake.tables.entry!.find((e) => e.id === STOCK)!;
+    Object.assign(stock, { topCategory: "其他資產", subCategory: "其他", stockCode: null });
+
+    const updated = await dividendsService.update(div.id, { amount: 1500 }, USER_ID);
+
+    expect(updated.amount).toBe(1500);
+    expect(fake.value(BANK)).toBe(51500);
+  });
+
   it("throws NotFoundError for another user's dividend", async () => {
     const div = await createWithBank();
     await expect(

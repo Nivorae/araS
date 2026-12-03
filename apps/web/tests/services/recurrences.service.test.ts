@@ -18,6 +18,7 @@ vi.mock("@/lib/prisma", () => {
     transaction: {
       createMany: vi.fn(),
     },
+    $executeRaw: vi.fn(),
     $transaction: vi.fn(async (fn: (tx: unknown) => unknown) => fn(prisma)),
   };
   return { prisma };
@@ -110,6 +111,34 @@ describe("RecurrencesService.create limits", () => {
       RecurrenceLimitError
     );
     expect(prisma.recurrence.create).not.toHaveBeenCalled();
+  });
+
+  it("takes the per-user lock before counting, inside the insert's transaction", async () => {
+    vi.mocked(prisma.entry.findFirst).mockResolvedValue({ id: "entry_1" } as never);
+    vi.mocked(prisma.recurrence.count).mockResolvedValue(0);
+    vi.mocked(prisma.recurrence.create).mockResolvedValue({
+      ...createInput,
+      id: "r1",
+      userId: USER_ID,
+      amount: 100,
+      note: null,
+      dayOfMonth: 1,
+      dayOfWeek: null,
+      monthOfYear: null,
+      startDate: new Date(),
+      nextRunAt: new Date(),
+      lastRunAt: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    } as never);
+
+    await recurrencesService.create(createInput, USER_ID);
+
+    const lockedAt = vi.mocked(prisma.$executeRaw).mock.invocationCallOrder[0]!;
+    const countedAt = vi.mocked(prisma.recurrence.count).mock.invocationCallOrder[0]!;
+    expect(prisma.$transaction).toHaveBeenCalled();
+    expect(lockedAt).toBeLessThan(countedAt);
+    expect(vi.mocked(prisma.$executeRaw).mock.calls[0]).toContain(`recurrence:${USER_ID}`);
   });
 });
 
