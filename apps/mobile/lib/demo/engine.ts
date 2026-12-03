@@ -101,6 +101,20 @@ function buildBuckets(range: NetWorthRange, earliestMs: number) {
 const STOCK_CATS: readonly string[] = STOCK_SUBCATEGORIES;
 const CASH_TOP_CATEGORY = "流動資金";
 
+interface NewHistoryRow {
+  delta: number;
+  units?: number | null;
+  pricePerShare?: number | null;
+  note?: string | null;
+  /** 完整 ISO；省略 = 現在。 */
+  createdAt?: string | undefined;
+}
+
+// 負債存的是欠款（正數），所以錢進來（還款）它變少、錢出去（預借現金）它變多 —— 跟資產相反。
+function inflowSign(entry: Entry): 1 | -1 {
+  return LIABILITY_TOP_CATEGORIES.includes(entry.topCategory) ? -1 : 1;
+}
+
 // 照抄 recurrences.service.ts 的 computeInitialNextRunAt：起始日當天或之後的第一次。
 function initialNextRunAt(
   frequency: Recurrence["frequency"],
@@ -191,50 +205,62 @@ export class DemoEngine {
     return { ...entry, units };
   }
 
-  /** 寫一筆歷史並把 Entry.value 移到新的餘額，回傳歷史 id。 */
-  protected postHistory(
-    entry: Entry,
-    delta: number,
-    units: number | null,
-    note: string | null
-  ): string {
+  // 以下照抄 apps/web/services/history-ledger.ts：Entry.value 只隨寫入那一筆的 delta 移動，
+  // 每筆的 balance 則在每次寫入後照帳序重算。補登到過去的一筆因此會落在中間，
+  // 之後每一筆的餘額跟著位移，最新一筆的 balance 永遠等於 Entry.value。
+
+  /**
+   * 帳序：createdAt 由舊到新，同一時間以寫入先後排。後端用 id 分先後；這裡的 id
+   * 不照順序（demo-history-10 排在 -9 前面），所以改用在陣列裡的位置。
+   */
+  private ledger(entryId: string): EntryHistory[] {
+    return this.state.history
+      .map((row, index) => ({ row, index }))
+      .filter(({ row }) => row.entryId === entryId)
+      .sort((a, b) => a.row.createdAt.localeCompare(b.row.createdAt) || a.index - b.index)
+      .map(({ row }) => row);
+  }
+
+  /**
+   * 把 Entry.value 設成 finalValue，並照帳序重算每筆的 balance。從最後一筆往回推，
+   * 浮點誤差才不會落在最新一筆（也就是畫面上的目前餘額）上。
+   */
+  private rebalance(entry: Entry, finalValue: number, at: string): void {
+    let balance = finalValue;
+    for (const row of this.ledger(entry.id).reverse()) {
+      row.balance = balance;
+      balance -= row.delta;
+    }
+    entry.value = finalValue;
+    entry.updatedAt = at;
+  }
+
+  /** 寫一筆歷史並把 Entry.value 移動 delta，回傳歷史 id。沒給 createdAt 就是現在。 */
+  protected postHistory(entry: Entry, row: NewHistoryRow): string {
     const id = this.nextId("history");
-    const createdAt = this.stamp();
-    entry.value += delta;
-    entry.updatedAt = createdAt;
+    const at = this.stamp();
+    const value = entry.value + row.delta;
     this.state.history.push({
       id,
       entryId: entry.id,
-      delta,
-      balance: entry.value,
-      units,
-      pricePerShare: null,
-      note,
-      createdAt,
+      delta: row.delta,
+      balance: value,
+      units: row.units ?? null,
+      pricePerShare: row.pricePerShare ?? null,
+      note: row.note ?? null,
+      createdAt: row.createdAt ?? at,
     });
+    this.rebalance(entry, value, at);
     return id;
   }
 
-  /** 刪掉一筆歷史並把帳修回去：後續各筆餘額位移，Entry.value 由剩下的最後一筆回推。 */
-  protected reverseHistory(historyId: string): void {
+  /** 刪掉一筆歷史，並把它的 delta 從 Entry.value 扣回來。已經不在就什麼都不做。 */
+  protected removeHistory(historyId: string): void {
     const existing = this.state.history.find((h) => h.id === historyId);
     if (!existing) return;
     this.state.history = this.state.history.filter((h) => h.id !== historyId);
-    this.shiftLaterBalances(existing, -existing.delta);
-    this.syncValueFromHistory(existing.entryId);
-  }
-
-  private shiftLaterBalances(anchor: EntryHistory, diff: number): void {
-    for (const row of this.state.history) {
-      if (row.entryId === anchor.entryId && row.createdAt > anchor.createdAt) row.balance += diff;
-    }
-  }
-
-  private syncValueFromHistory(entryId: string): void {
-    const entry = this.state.entries.find((e) => e.id === entryId);
-    if (!entry) return;
-    const last = this.rowsOf(entryId).sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
-    entry.value = last ? last.balance : 0;
+    const entry = this.state.entries.find((e) => e.id === existing.entryId);
+    if (entry) this.rebalance(entry, entry.value - existing.delta, this.stamp());
   }
 
   // ── Entries ────────────────────────────────────────────────────────────────
@@ -278,21 +304,18 @@ export class DemoEngine {
 
   updateEntry(id: string, data: UpdateEntry): Entry {
     const entry = this.requireEntry(id);
-    const previous = entry.value;
-    // createdAt 不是改 Entry 的欄位，它是新增那筆歷史的日期（補登用）。
-    const { units, pricePerShare, createdAt, ...fields } = data;
+    // createdAt 不是改 Entry 的欄位，它是新增那筆歷史的日期（補登用）；value 是新的餘額，
+    // 靠新增的那筆歷史走到。
+    const { units, pricePerShare, createdAt, value, ...fields } = data;
     Object.assign(entry, defined(fields));
     entry.updatedAt = this.stamp();
-    if (data.value !== undefined) {
-      this.state.history.push({
-        id: this.nextId("history"),
-        entryId: id,
-        delta: entry.value - previous,
-        balance: entry.value,
+    if (value !== undefined) {
+      this.postHistory(entry, {
+        delta: value - entry.value,
         units: units ?? null,
         pricePerShare: pricePerShare ?? null,
         note: data.note ?? null,
-        createdAt: createdAt ? toIso(createdAt) : this.stamp(),
+        createdAt: createdAt ? toIso(createdAt) : undefined,
       });
     }
     return this.shape(entry);
@@ -310,8 +333,8 @@ export class DemoEngine {
 
   entryHistory(id: string): EntryHistory[] {
     this.requireEntry(id);
-    return this.rowsOf(id)
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+    return this.ledger(id)
+      .reverse()
       .map((row) => ({ ...row }));
   }
 
@@ -323,22 +346,21 @@ export class DemoEngine {
 
   updateHistory(entryId: string, historyId: string, data: UpdateEntryHistory): EntryHistory {
     const row = this.requireHistory(entryId, historyId);
-    const diff = (data.delta ?? row.delta) - row.delta;
-    // 位移要以「修改前」的時間為準，所以先移後面的，再改這一筆。
-    if (diff !== 0) this.shiftLaterBalances(row, diff);
+    const entry = this.requireEntry(entryId);
+    // Entry.value 只移動 delta 的差額；改日期會讓這筆換位置，餘額交給 rebalance 重算。
+    const value = entry.value + (data.delta ?? row.delta) - row.delta;
+    if (data.delta !== undefined) row.delta = data.delta;
     if (data.note !== undefined) row.note = data.note;
     if (data.createdAt !== undefined) row.createdAt = toIso(data.createdAt);
     if (data.units !== undefined) row.units = data.units;
     if (data.pricePerShare !== undefined) row.pricePerShare = data.pricePerShare;
-    row.delta += diff;
-    row.balance += diff;
-    if (diff !== 0) this.syncValueFromHistory(entryId);
+    this.rebalance(entry, value, this.stamp());
     return { ...row };
   }
 
   deleteHistory(entryId: string, historyId: string): void {
     this.requireHistory(entryId, historyId);
-    this.reverseHistory(historyId);
+    this.removeHistory(historyId);
   }
 
   transfer(data: TransferEntry): TransferResult {
@@ -349,22 +371,26 @@ export class DemoEngine {
       !TRANSFER_TOP_CATEGORIES.includes(from.topCategory) ||
       !TRANSFER_TOP_CATEGORIES.includes(to.topCategory)
     ) {
-      throw invalid("轉帳僅限流動資金、負債、應收款之間");
+      throw new DemoError("INVALID_TRANSFER", "轉帳僅限流動資金、負債、應收款之間", 400);
     }
+    // 方向跟著錢走：銀行 → 信用卡是還款（兩邊都變少），信用卡 → 錢包是預借現金
+    // （兩邊都變多，負債多 amount + fee）。手續費一律由來源負擔。
     const fee = data.fee ?? 0;
-    const debit = data.amount + fee;
-    if (from.value - debit < 0) throw invalid("來源項目餘額不足");
+    const fromDelta = -(data.amount + fee) * inflowSign(from);
+    const toDelta = data.amount * inflowSign(to);
+    // 只有資產會不夠扣；負債當來源只是欠得更多。
+    if (from.value + fromDelta < 0) {
+      throw new DemoError("INSUFFICIENT_BALANCE", "來源項目餘額不足", 400);
+    }
+    if (to.value + toDelta < 0) {
+      throw new DemoError("INVALID_TRANSFER", `還款金額超過「${to.name}」的剩餘負債`, 400);
+    }
 
+    const createdAt = data.createdAt ? toIso(data.createdAt) : undefined;
     const fromNote = data.note ?? `轉帳至「${to.name}」${fee > 0 ? `（含手續費 $${fee}）` : ""}`;
     const toNote = data.note ?? `轉帳自「${from.name}」`;
-    const fromRowId = this.postHistory(from, -debit, null, fromNote);
-    const toRowId = this.postHistory(to, data.amount, null, toNote);
-    if (data.createdAt) {
-      const createdAt = toIso(data.createdAt);
-      for (const row of this.state.history) {
-        if (row.id === fromRowId || row.id === toRowId) row.createdAt = createdAt;
-      }
-    }
+    this.postHistory(from, { delta: fromDelta, note: fromNote, createdAt });
+    this.postHistory(to, { delta: toDelta, note: toNote, createdAt });
     return { from: this.shape(from), to: this.shape(to) };
   }
 
@@ -404,10 +430,16 @@ export class DemoEngine {
   netWorthHistory(range: NetWorthRange): NetWorthHistory {
     const charted = this.state.entries.filter((e) => e.includeInChart !== false);
     const ids = new Set(charted.map((e) => e.id));
+    // 同一時間的幾筆照寫入先後排（帳序，見 ledger），每個月底取到的才是最後那筆的餘額。
     const rows = this.state.history
+      .map((h, index) => ({
+        entryId: h.entryId,
+        balance: h.balance,
+        at: new Date(h.createdAt).getTime(),
+        index,
+      }))
       .filter((h) => ids.has(h.entryId))
-      .map((h) => ({ entryId: h.entryId, balance: h.balance, at: new Date(h.createdAt).getTime() }))
-      .sort((a, b) => a.at - b.at);
+      .sort((a, b) => a.at - b.at || a.index - b.index);
     if (rows.length === 0) return { range, points: [] };
 
     const byEntry = new Map<string, { at: number; balance: number }[]>();
@@ -482,7 +514,17 @@ export class DemoEngine {
     const loan = entry?.loan;
     if (!entry || !loan) throw notFound("貸款不存在");
 
+    // balance 是目前餘額。舊版表單會把建立時的 totalAmount 原封不動送回來：跟存著的一樣
+    // 就不算改餘額，否則每次存檔都會把餘額洗回原始本金、抹掉之後的還款（後端同）。
+    const legacyEdit =
+      data.totalAmount !== undefined && data.totalAmount !== loan.totalAmount
+        ? data.totalAmount
+        : undefined;
+    const newBalance = data.balance ?? legacyEdit;
+
     if (data.loanName !== undefined) loan.loanName = data.loanName;
+    // 存成舊表單最後送的值，它下一次原封不動送回來時才認得出來。
+    if (legacyEdit !== undefined) loan.totalAmount = legacyEdit;
     if (data.annualInterestRate !== undefined) loan.annualInterestRate = data.annualInterestRate;
     if (data.termMonths !== undefined) loan.termMonths = data.termMonths;
     if (data.startDate !== undefined) loan.startDate = toIso(data.startDate);
@@ -492,9 +534,8 @@ export class DemoEngine {
 
     if (data.loanName !== undefined) entry.name = data.loanName;
     if (data.includeInChart !== undefined) entry.includeInChart = data.includeInChart;
-    // totalAmount 在這支 API 是「目前餘額」：只動 Entry 的值，不改貸款原始總額（後端同）。
-    if (data.totalAmount !== undefined && data.totalAmount !== entry.value) {
-      this.postHistory(entry, data.totalAmount - entry.value, null, "手動調整餘額");
+    if (newBalance !== undefined && newBalance !== entry.value) {
+      this.postHistory(entry, { delta: newBalance - entry.value, note: "手動調整餘額" });
     }
     return { ...loan, entry: this.shape(entry) };
   }
@@ -636,9 +677,9 @@ export class DemoEngine {
 
   /** 把一筆股息造成的帳面影響全部沖掉（歷史與收入交易），但不刪股息本身。 */
   private unwind(dividend: DemoDividend): void {
-    if (dividend.reinvestHistoryId) this.reverseHistory(dividend.reinvestHistoryId);
-    if (dividend.reinvestBankHistoryId) this.reverseHistory(dividend.reinvestBankHistoryId);
-    if (dividend.bankHistoryId) this.reverseHistory(dividend.bankHistoryId);
+    if (dividend.reinvestHistoryId) this.removeHistory(dividend.reinvestHistoryId);
+    if (dividend.reinvestBankHistoryId) this.removeHistory(dividend.reinvestBankHistoryId);
+    if (dividend.bankHistoryId) this.removeHistory(dividend.bankHistoryId);
     if (dividend.transactionId) {
       this.state.transactions = this.state.transactions.filter(
         (t) => t.id !== dividend.transactionId
@@ -671,7 +712,9 @@ export class DemoEngine {
       reinvestPrice: null,
       reinvestUnits: null,
       createdAt: this.stamp(),
-      bankHistoryId: bank ? this.postHistory(bank, data.amount, null, `${stock.name} 股利`) : null,
+      bankHistoryId: bank
+        ? this.postHistory(bank, { delta: data.amount, note: `${stock.name} 股利` })
+        : null,
       transactionId:
         data.recordIncome !== false
           ? this.postIncome(stock, data.amount, payDate, data.note ?? null)
@@ -693,9 +736,13 @@ export class DemoEngine {
 
     // 銀行端先扣：錢要先離開帳戶才進股票，兩筆歷史的時序才讀得懂。
     dividend.reinvestBankHistoryId = bank
-      ? this.postHistory(bank, -data.amount, null, `${stock.name} 股利再投資`)
+      ? this.postHistory(bank, { delta: -data.amount, note: `${stock.name} 股利再投資` })
       : null;
-    dividend.reinvestHistoryId = this.postHistory(stock, data.amount, units, "股利再投資");
+    dividend.reinvestHistoryId = this.postHistory(stock, {
+      delta: data.amount,
+      units,
+      note: "股利再投資",
+    });
     dividend.reinvestedAt = this.stamp();
     dividend.reinvestAmount = data.amount;
     dividend.reinvestPrice = data.price;
@@ -716,6 +763,9 @@ export class DemoEngine {
     // 帳戶先驗證再沖銷，驗證失敗時資料才不會停在沖到一半的狀態。
     const bank = bankEntryId ? this.requireCashEntry(bankEntryId) : null;
     const hadIncome = dividend.transactionId !== null;
+    // 重放的入帳日用第一次入帳那天，不是今天 —— 否則七月的股利在十二月改個備註，
+    // 入帳（和中間每個月底的餘額）就跑到十二月去了（後端同）。
+    const creditedAt = this.state.history.find((h) => h.id === dividend.bankHistoryId)?.createdAt;
 
     this.unwind(dividend);
     dividend.amount = amount;
@@ -723,7 +773,7 @@ export class DemoEngine {
     dividend.note = note;
     dividend.bankEntryId = bankEntryId;
     dividend.bankHistoryId = bank
-      ? this.postHistory(bank, amount, null, `${stock.name} 股利`)
+      ? this.postHistory(bank, { delta: amount, note: `${stock.name} 股利`, createdAt: creditedAt })
       : null;
     dividend.transactionId = hadIncome ? this.postIncome(stock, amount, payDate, note) : null;
     return toDividend(dividend);
