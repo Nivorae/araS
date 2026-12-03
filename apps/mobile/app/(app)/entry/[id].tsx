@@ -32,7 +32,7 @@ import { formatCurrency, toIntegerDigits, formatThousands } from "@/lib/format";
 import { CATEGORIES } from "@/lib/categoryConfig";
 import { fetchFundQuote, formatNavDate, type FundSearchResult } from "@/lib/funds";
 import { fetchTwdRate } from "@/lib/fx";
-import { formatDisplayDate, parseISODate, toISODate } from "@/lib/date";
+import { formatDisplayDate, moveToLocalDate, parseISODate, toISODate } from "@/lib/date";
 
 import {
   STOCK_CATS,
@@ -312,9 +312,12 @@ export default function EntryDetailScreen() {
     }
   );
 
-  // After a history edit/delete the backend recomputes the entry's value to the
-  // most-recent record's running balance (0 when none remain). Mirror that into
-  // the store so the header total updates immediately, without a full refetch.
+  // After a history edit/delete the backend re-derives every running balance in
+  // record order and sets the entry's value to the newest one, so rows[0] (the
+  // list is newest first) always carries the entry's value — and an entry with
+  // no rows left is 0 (a legacy remainder comes back as an "初始建立" row).
+  // Mirror that into the store so the header total updates immediately, without
+  // a full refetch.
   const syncEntryValueFromHistory = useCallback(
     (rows: EntryHistory[]) => {
       const store = useFinanceStore.getState();
@@ -434,7 +437,9 @@ export default function EntryDetailScreen() {
 
   function openEdit(h: EntryHistory) {
     setEditNote(h.note ?? "");
-    setEditDate(h.createdAt.split("T")[0] ?? "");
+    // The local date, as the list shows it. `createdAt.split("T")[0]` is the UTC
+    // date: a day early for anything recorded between 00:00 and 07:59 in Taiwan.
+    setEditDate(toISODate(new Date(h.createdAt)));
     // 變動金額 is integer-only — round away any stored decimal remainder.
     setEditDelta(toIntegerDigits(String(Math.round(h.delta))));
     setEditUnits(h.units != null ? String(h.units) : "");
@@ -446,12 +451,19 @@ export default function EntryDetailScreen() {
   async function handleSave() {
     if (!editingHistory || !id) return;
     if (!editDate || !editDelta || isNaN(parseInt(editDelta, 10))) return;
+    // Only what the user actually changed is sent, so a note-only edit leaves the
+    // record where it was. Re-sending the untouched date re-stamped the row at
+    // that day's UTC midnight, which could reorder it among the day's records;
+    // re-sending the rounded amount dropped a stored decimal from the balance.
+    const dateChanged = editDate !== toISODate(new Date(editingHistory.createdAt));
+    const delta = parseInt(editDelta, 10);
+    const deltaChanged = delta !== Math.round(editingHistory.delta);
     setEditSaving(true);
     try {
       await apiRef.current.patch(`/api/entries/${id}/history/${editingHistory.id}`, {
         note: editNote.trim() || null,
-        createdAt: editDate,
-        delta: parseInt(editDelta, 10),
+        ...(dateChanged ? { createdAt: moveToLocalDate(editingHistory.createdAt, editDate) } : {}),
+        ...(deltaChanged ? { delta } : {}),
         units: editUnits !== "" ? parseFloat(editUnits) : null,
         pricePerShare: editPricePerShare !== "" ? parseFloat(editPricePerShare) : null,
       });
