@@ -8,49 +8,69 @@
 
 ## 下一步
 
-- **全專案稽核（進行中，2026-12-03）** —— 分支 `fix/full-project-audit`，只在本機、
-  還沒 push。注意它是從 `develop` 開的（不是 main），所以只能合回 develop。修了什麼看
-  `git log develop..fix/full-project-audit`。上線順序**不能反**：
-  1. **先部署後端／網頁**（`/create-pr` → develop → release PR → main）。新版 App 的
-     「新增紀錄」改送 `delta`、貸款編輯改送 `balance`，舊後端不認識這兩個欄位會**默默
-     忽略**（回 200 但餘額沒動）。
-  2. 網頁上線後：Search Console 對 `/`、`/about`、`/privacy`、`/support`、`/terms`
-     要求建立索引，跑 `pnpm --filter @repo/web indexnow`；開 `/sw.js` 確認預快取只剩
-     3 個 public 檔；手機上點 `arasasset.com/terms` 應開 Safari 而不是 App（Apple 的
-     AASA CDN 有快取，可能要等一天）。
-  3. **再發 App OTA**（全部是 JS，`/mobile-release`）：先確認 fingerprint 沒變，更新
-     `app.json` 的 `expo.extra.whatsNew`。1.5 以前的 binary 收不到 OTA，它們送的
-     `value` 後端仍然接受。
-  4. 舊資料：修好的三個帳務 bug（負債轉帳方向反了、編輯貸款把餘額洗回原始本金、同日／
-     補登紀錄的累計餘額錯亂）只會阻止新的錯誤，正式資料庫裡已經算錯的不會自己變對。
-     要的話先寫一支只讀的檢查腳本列出受影響的項目，由你對正式庫執行。
+- **全專案稽核（程式碼完成、待上線，2026-12-03）** —— 分支 `fix/full-project-audit`，只在
+  本機、還沒 push。它是從 `develop` 開的（不是 main），所以只能合回 develop。修了什麼看
+  `git log develop..fix/full-project-audit`。需要原生 build 的三項另外放在
+  `fix/native-light-mode-ipad-orientation`（淺色模式、iPad 鎖直向＋`requireFullScreen`、
+  `eas.json` 拿掉個人 Apple ID），**下次送審時才合**：`eas.json` 也算進 fingerprint，先合會讓
+  OTA 到不了現有的 1.6。送審前先在 EAS 設好 App Store Connect API Key（`apps/mobile/RELEASE.md`）。
 
-  稽核發現但這個分支沒處理的（依優先序；細節在對話紀錄的稽核報告）：
-  - **隱私權政策**（法律文字，要你審）：§4 少列 GA4、PostHog、Sentry、RevenueCat／
-    Apple IAP、Vercel（東京）；§6 說刪帳號要寄信，但 App 和網頁都能直接刪；缺個資法第 8
-    條的蒐集者名稱、跨境傳輸，與第 3 條的兩項權利。GA 設定要加
-    `allow_ad_personalization_signals: false`，「不用於廣告」才成立。
-  - **資安**：沒有 rate limiting（Upstash 或 Vercel Firewall）；刪帳號不刪
-    `Subscription` 列與 RevenueCat customer；Sandbox 通知可覆寫正式訂閱；
-    `UserIdMigration` 若遷移已完成可整張 drop；CSP 的 `connect-src` 允許任意 `ws:`／`wss:`；
-    `eas.json` 有個人 Apple ID email（repo 是公開的）；CI 的 Security Scan 仍是
-    `continue-on-error`（目前 1 critical + 6 high，都在開發工具或 App 端 Clerk 的
-    web3 依賴，不在網頁伺服器的請求路徑上）。
-  - **`ara-s-web.vercel.app` 是整站重複內容**，但它同時是 App 的 API 網域
-    （`EXPO_PUBLIC_API_URL`）。**不能整站轉址到 arasasset.com**：跨網域轉址會丟掉
-    `Authorization` header，已安裝的 App 全部會失效。要處理只能對非 `/api` 路徑轉址，或
-    加 `X-Robots-Tag: noindex`。
-  - **需要原生 build**（下次送審一起）：`userInterfaceStyle: "light"`（深色模式下的系統
-    元件）、iPad 方向鎖定。
-  - **其他 bug**：今天的紀錄存成 UTC 00:00，台灣 00:00–08:00 新增的會被當成未來（暫時不進
-    淨值圖）；PUT／轉帳回應沒有 `units`；回復購買無法還原伺服器端權限；改了項目分類後股利
-    變成無法編輯（409）。
-  - **無障礙／RWD**：iOS 上 30／43 個輸入框字級 < 16px，點了會放大；網頁表單缺標籤、全螢幕
-    頁沒有焦點管理；App 的 Reduce Motion、大字體、剩下的純圖示按鈕標籤、只靠顏色表示選取。
-  - **效能**：行情一檔一檔抓（網頁＋App）；Clerk 在公開頁也載入；landing 首屏以下仍是
-    `opacity:0`；App 長列表一次全畫。
-  - **清理**：沒有 client 在用的 `/api/loans/[id]/sync|rate`（利率變更會從第一期重算）；
-    `Transaction(userId, date)` 等索引；`softwareVersion` 要跟 `app.json` 一起升版（測試會擋）。
+  上線順序**不能反**：
+  1. **先設 Vercel 環境變數（Production）**，名稱與取得方式見 `.env.example`：
+     - `APP_STORE_API_KEY_ID`／`APP_STORE_API_ISSUER_ID`／`APP_STORE_API_PRIVATE_KEY`（＋已有的
+       `APPLE_ROOT_CA_CERTS_BASE64`）：「回復購買」與購買後直接向 Apple 核對
+       （`/api/entitlements/sync`）。沒設也能上線，只是退回等 Apple 通知的舊流程。
+     - `REVENUECAT_SECRET_API_KEY`：刪帳號時一併刪 RevenueCat customer。沒設就跳過這步。
+     - 選用：Upstash Redis（`UPSTASH_REDIS_REST_URL`／`_TOKEN`，或 Vercel 整合給的
+       `KV_REST_API_URL`／`_TOKEN`），讓 rate limit 由所有 instance 共用計數；沒設時每個
+       instance 各算各的（較寬鬆，但不會誤擋）。啟用的話隱私權政策 §4 要加上 Upstash。
+  2. **部署後端／網頁**（`/create-pr` → develop → release PR → main）。新版 App 的「新增紀錄」
+     改送 `delta`、貸款編輯改送 `balance`，舊後端不認識這兩個欄位會**默默忽略**（回 200 但
+     餘額沒動），所以後端一定要先上。
+  3. **再對正式庫套 migration**（Vercel build 不會跑 migration）：
+     `20261203090000_tune_indexes`、`20261203090100_drop_user_id_migration`。後者 drop 掉
+     `UserIdMigration`，一定要等不再讀它的新程式上線後才套。正式庫的連線字串只在當次指令
+     指定，不要寫進 `.env`。
+  4. 網頁上線後：Search Console 對 `/`、`/about`、`/privacy`、`/support`、`/terms` 要求建立
+     索引，跑 `pnpm --filter @repo/web indexnow`；確認 `ara-s-web.vercel.app` 的頁面 308 到
+     `arasasset.com`、`/api/*` 沒被轉址；開 `/sw.js` 確認預快取只剩 3 個 public 檔；手機上點
+     `arasasset.com/terms` 應開 Safari 而不是 App（Apple 的 AASA CDN 有快取，可能要等一天）。
+  5. **舊帳務資料**：修好的帳務 bug 只會阻止新的錯誤，正式庫裡已經算錯的不會自己變對。用
+     `pnpm --filter @repo/web db:diagnose` 對正式庫跑一次（只讀，不寫入），看有哪些項目受影響
+     再決定怎麼修。
+  6. **再發 App OTA**（全部是 JS，`/mobile-release`）：fingerprint 應仍是 `83228e8…`（稽核分支
+     最後一次確認沒變）；更新 `app.json` 的 `expo.extra.whatsNew`。1.5 以前的 binary 收不到
+     OTA，它們送的 `value` 後端仍然接受。
+
+  上線前要在真機（TestFlight 或 development build）看過的 App 改動 —— 這些只做過型別檢查與
+  單元測試：
+  - 理財規劃的淨資產改成跟首頁同一個數字（投資用市值、排除「納入圖表」關閉的項目），以前是成本
+    價加總全部項目；資產損益頁的資產數字標成「資產（成本）」。首頁標題「Net Worth (TWD)」改成
+    「淨資產（TWD）」。
+  - 頂端浮動導覽列的留白從 60 改成 76pt（原本蓋住各分頁內容 8pt），三個分頁內容都往下移。
+  - 登入頁改成單欄排版（大字體時按鈕不再撞到 logo）、資產詳情頁改成虛擬化清單、未儲存的表單
+    離開前會確認、iOS「減少動態效果」開啟時動畫改成直接跳到結果。
+  - 免費使用者點「新增保單」、「新增股利」、「再投資」會直接進付費牆，而不是填完才被擋。
+
+  稽核發現但還沒處理的（被中斷的子代理沒做完，或只做了一部分；編號對應對話裡的稽核報告）：
+  - **效能**：行情一檔一檔抓（網頁 M14、App M7），要做批次報價 API；網頁整個 store 訂閱讓
+    常駐的大面板一起重繪（L4）；關著的面板和 recharts 仍在首屏 chunk（L5，部分）；App bundle
+    帶整包 lucide 和 RevenueCat 的 web-billing UI（L8）。
+  - **網頁無障礙／UX**：關掉的全螢幕頁仍可聚焦、焦點與 Esc 管理（M7，部分）；部分數字對比度
+    （M9，部分）；長表單的錯誤訊息在最底下、不會朗讀（M13）；矮螢幕被固定高度裁切（L1）；
+    大數字不會縮字（L2）；淨值圖切換區間不重設 tooltip、沒有文字替代與鍵盤操作（L8）；觸控目標
+    < 44px（L9，部分）；沒有 `<form>`，Enter 不會送出（L10）；英文／解析錯誤直接顯示給使用者、
+    401 沒處理（L11，部分）。
+  - **App**：冷啟動沒網路時停在啟動畫面、沒有重試（M1）；較舊的回應可能蓋掉較新的資料（L2）；
+    deep link 路徑對應剩下的部分（L3）；重裝 App 後 Keychain 裡的登入還在，但 App 鎖被關掉（L4）；
+    登出／刪帳號後裝置上仍留有該帳號的理財規劃輸入、每月提醒與 RevenueCat 身分（L5）；Sentry
+    沒有 source map、HTTP breadcrumb 帶著持股代號（L9）；`RELEASE.md` 描述的訂閱機制跟實際不同
+    （L16）。App UI 的 33 項清單沒有逐項核對，已提交的涵蓋減少動態效果、字級上限、純圖示按鈕
+    標籤、只靠顏色表示的選取狀態、離開確認與長列表虛擬化。
+  - **隱私權政策**：沒寫 Supabase 資料所在區域。
+  - **本機環境**：根目錄 `.env` 的 `NODE_ENV=development` 會讓本機 `next build` 失敗（要在指令
+    前加 `NODE_ENV=production`）；repo 上一層資料夾有個多出來的 `package-lock.json`，讓 Next
+    把 workspace root 判斷錯（build 時的警告）。
 
 - **Storybook（進行中，2026-11-19）** —— 分支 `feature/storybook`，從 parity commit
   `61ba9b0` 開出（parity 已在 develop、還沒上 main，從 main 開會看不到那些元件）。
@@ -81,8 +101,9 @@
   2. 已刪除不再被引用的網頁獨有元件（2026-11-11）：`LoanDetailSheet`（攤還表／同步，
      貸款改走詳情頁）、`AmortizationTable`、`RecurrenceFormPage`、`AddItemActionSheet`、
      `AddPortfolioItemModal`、`AssetTreemap`、`FinanceCategoryCard`、`PnlChart`、
-     `PortfolioSection`、`hooks/useExchangeRate.ts`。後端 `/api/loans/[id]/rate|sync`、
-     `/api/recurrences`、`/api/portfolio` 沒動（手機或資料流程仍可能用到）。
+     `PortfolioSection`、`hooks/useExchangeRate.ts`。後端 `/api/loans/[id]/rate|sync`
+     沒有 client 在用，已在稽核分支刪除；`/api/recurrences`、`/api/portfolio` 沒動（手機或
+     資料流程仍可能用到）。
   3. 刻意沒搬：Face ID、記帳提醒、IAP 付費／管理訂閱、示範模式、OTA 更新內容（鈴鐺）。
      保單編輯在網頁是開全頁表單，手機是在放大的卡片裡直接編輯。
 
@@ -314,6 +335,10 @@ effect 另有 `if (!visible) return`）。
   - `decode-uri-component@0.2.2`：手機 `expo-router` → `query-string@7` 的依賴，
     修補版 0.5.x 只有 ESM，`query-string@7` 用 `require` 載入，會直接壞掉。影響只是
     使用者自己的裝置解析 URL 時變慢，等 Expo 升級帶進來。
+
+  稽核分支起這三個列在根目錄 `package.json` 的 `pnpm.auditConfig.ignoreGhsas`（理由與
+  何時移除寫在 `docs/security/dependency-audit-exceptions.md`），CI 的 Security Scan 不再
+  `continue-on-error`，出現新的 high／critical 就會擋下 build。
 
   `tinypool` 的 override 跨了大版本（1.x 沒有修補版），升 vitest 4 後就可以刪掉。完整
   audit 報告約 500MB，預設 heap 會 OOM，本機要加 `NODE_OPTIONS=--max-old-space-size=8192`
