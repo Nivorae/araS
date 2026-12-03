@@ -44,6 +44,10 @@ const networkError = () => new ApiError("NETWORK", NETWORK_MESSAGE, 0);
 const serverError = (status: number) =>
   new ApiError("SERVER", `伺服器暫時無法回應（HTTP ${status}）`, status);
 
+// The backend's rate limiter answers 429 with code RATE_LIMITED; a 429 from the
+// platform in front of it can carry any body (or none). Both read the same.
+const rateLimitedError = () => new ApiError("RATE_LIMITED", "操作太頻繁，請稍後再試", 429);
+
 function requireBaseUrl(): string {
   if (!BASE_URL) {
     throw new ApiError(
@@ -93,6 +97,7 @@ async function send<T>(
     } catch {
       throw networkError();
     }
+    if (res.status === 429) throw rateLimitedError();
     try {
       return await read(res);
     } catch (e) {
@@ -115,6 +120,7 @@ function request<T>(getToken: GetToken, path: string, init?: RequestInit): Promi
     // Valid JSON that isn't our error envelope (a proxy's own error body) is the
     // same outage as an HTML error page.
     if (!body?.error?.code) throw serverError(res.status);
+    if (body.error.code === "RATE_LIMITED") throw rateLimitedError();
     throw new ApiError(body.error.code, body.error.message, res.status);
   });
 }
