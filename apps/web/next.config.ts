@@ -5,6 +5,18 @@ const withPWA = withPWAInit({
   dest: "public",
   cacheOnFrontEndNav: false,
   disable: process.env.NODE_ENV === "development",
+  // Every file in public/ is precached by default, so each first-time visitor
+  // (marketing page included) downloaded ~11 MB of raw landing shots and logos
+  // the page never requests — it uses /_next/image variants. The first entry
+  // is next-pwa's own default, which this option replaces rather than extends.
+  publicExcludes: [
+    "!noprecache/**/*",
+    "!landing/**/*",
+    "!banks/**/*",
+    "!insurance/**/*",
+    "!wallets/**/*",
+    "!*.txt",
+  ],
   workboxOptions: {
     runtimeCaching: [
       {
