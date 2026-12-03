@@ -21,6 +21,7 @@
     "db:rollback": "prisma migrate resolve --rolled-back",
     "db:seed": "dotenv -e ../../.env -- tsx prisma/seed.ts",
     "db:check": "dotenv -e ../../.env -- tsx prisma/assert-dev-db.ts",
+    "db:diagnose": "dotenv -e ../../.env -- tsx prisma/diagnose-ledger.ts",
     "db:reset": "pnpm db:check && dotenv -e ../../.env -- prisma migrate reset --force --skip-seed && pnpm db:seed"
   },
   "dependencies": {
