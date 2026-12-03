@@ -4,24 +4,21 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Eye, EyeOff } from "lucide-react";
 import { motion } from "motion/react";
 import { useNavContext } from "../nav-context";
-import { useFinanceStore } from "../../../store/useFinanceStore";
-import { useInvestmentMarketValues } from "../../../hooks/useInvestmentMarketValues";
-import { formatCurrency } from "../../../lib/format";
-import { chartedEntries } from "../../../lib/chartedEntries";
-import { Spinner } from "../../../components/ui/Spinner";
-import { AddAccountPage } from "../../../components/finance/AddAccountPage";
-import { getNodeIcon, INSURANCE_ACCENT } from "../../../components/finance/categoryConfig";
-import { InsuranceFormPage } from "../../../components/finance/InsuranceFormPage";
-import {
-  EntrySheetsHost,
-  type EntrySheetsHandle,
-} from "../../../components/finance/EntrySheetsHost";
-import { EmptyAssetsVortex } from "../../../components/finance/EmptyAssetsVortex";
+import { useFinanceStore } from "@/store/useFinanceStore";
+import { useInvestmentMarketValues } from "@/hooks/useInvestmentMarketValues";
+import { formatCurrency } from "@/lib/format";
+import { chartedEntries } from "@/lib/chartedEntries";
+import { Spinner } from "@/components/ui/Spinner";
+import { AddAccountPage } from "@/components/finance/AddAccountPage";
+import { getNodeIcon, INSURANCE_ACCENT } from "@/components/finance/categoryConfig";
+import { InsuranceFormPage } from "@/components/finance/InsuranceFormPage";
+import { EntrySheetsHost, type EntrySheetsHandle } from "@/components/finance/EntrySheetsHost";
+import { EmptyAssetsVortex } from "@/components/finance/EmptyAssetsVortex";
 import {
   CategoryCardStack,
   buildStackCategories,
   type CategoryCardStackHandle,
-} from "../../../components/finance/CategoryCardStack";
+} from "@/components/finance/CategoryCardStack";
 
 export default function AssetsPage() {
   const { entries, loading, error, refreshEntries, fetchAll } = useFinanceStore();

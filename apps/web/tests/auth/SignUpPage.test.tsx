@@ -1,7 +1,7 @@
 import "@testing-library/jest-dom";
 import { render, screen } from "@testing-library/react";
 import { describe, it, expect, vi } from "vitest";
-import SignUpPage from "../../app/sign-up/[[...sign-up]]/page";
+import SignUpPage from "../../app/(app)/sign-up/[[...sign-up]]/page";
 
 vi.mock("@clerk/nextjs", () => ({
   SignUp: () => <div data-testid="clerk-sign-up" />,

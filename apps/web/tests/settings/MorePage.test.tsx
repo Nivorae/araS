@@ -1,7 +1,7 @@
 import "@testing-library/jest-dom";
 import { render, screen, waitFor, fireEvent } from "@testing-library/react";
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import MorePage from "../../app/(finance)/more/page";
+import MorePage from "../../app/(app)/(finance)/more/page";
 
 const signOutMock = vi.fn();
 const deleteMock = vi.fn();

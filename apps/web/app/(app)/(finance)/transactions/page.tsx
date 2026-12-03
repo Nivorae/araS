@@ -2,20 +2,17 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { NetWorthRange } from "@repo/shared";
-import { useFinanceStore } from "../../../store/useFinanceStore";
-import { NetWorthChart } from "../../../components/finance/NetWorthChart";
-import { AssetAllocationView } from "../../../components/finance/AssetAllocationView";
-import { DividendOverview } from "../../../components/finance/DividendOverview";
-import {
-  EntrySheetsHost,
-  type EntrySheetsHandle,
-} from "../../../components/finance/EntrySheetsHost";
-import { SegmentedToggle } from "../../../components/ui/SegmentedToggle";
-import { Spinner } from "../../../components/ui/Spinner";
-import { formatCurrency } from "../../../lib/format";
-import { chartedEntries } from "../../../lib/chartedEntries";
-import { useIsPremium } from "../../../hooks/useIsPremium";
-import { promptMobileApp } from "../../../lib/mobileAppPrompt";
+import { useFinanceStore } from "@/store/useFinanceStore";
+import { NetWorthChart } from "@/components/finance/NetWorthChart";
+import { AssetAllocationView } from "@/components/finance/AssetAllocationView";
+import { DividendOverview } from "@/components/finance/DividendOverview";
+import { EntrySheetsHost, type EntrySheetsHandle } from "@/components/finance/EntrySheetsHost";
+import { SegmentedToggle } from "@/components/ui/SegmentedToggle";
+import { Spinner } from "@/components/ui/Spinner";
+import { formatCurrency } from "@/lib/format";
+import { chartedEntries } from "@/lib/chartedEntries";
+import { useIsPremium } from "@/hooks/useIsPremium";
+import { promptMobileApp } from "@/lib/mobileAppPrompt";
 import { useTabEnterDirection } from "../nav-context";
 
 type View = "trend" | "allocation" | "dividends";

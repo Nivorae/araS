@@ -3,11 +3,11 @@
 import { useEffect, useState } from "react";
 import { useUser, useClerk } from "@clerk/nextjs";
 import { Check, LogOut, Trash2, type LucideIcon } from "lucide-react";
-import { Spinner } from "../../../components/ui/Spinner";
-import { BottomSheet } from "../../../components/ui/BottomSheet";
-import { api } from "../../../lib/api-client";
-import { useIsPremium } from "../../../hooks/useIsPremium";
-import { signOutAndClear } from "../../../components/layout/FinanceDataProvider";
+import { Spinner } from "@/components/ui/Spinner";
+import { BottomSheet } from "@/components/ui/BottomSheet";
+import { api } from "@/lib/api-client";
+import { useIsPremium } from "@/hooks/useIsPremium";
+import { signOutAndClear } from "@/components/layout/FinanceDataProvider";
 
 // Web port of apps/mobile/app/(app)/settings.tsx. Native-only rows are left
 // out on purpose: Face ID lock, the monthly push reminder, the IAP upgrade /

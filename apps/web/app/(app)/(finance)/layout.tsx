@@ -1,6 +1,6 @@
-import { BottomNav } from "../../components/layout/BottomNav";
+import { BottomNav } from "@/components/layout/BottomNav";
 import { NavProvider } from "./nav-context";
-import { FinanceDataProvider } from "../../components/layout/FinanceDataProvider";
+import { FinanceDataProvider } from "@/components/layout/FinanceDataProvider";
 
 export default function FinanceLayout({ children }: { children: React.ReactNode }) {
   return (
