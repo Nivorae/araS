@@ -214,6 +214,7 @@ export default function ReinvestSheet({
           }}
           keyboardType="decimal-pad"
           placeholder="抓不到現價時請手動填入"
+          placeholderTextColor="#c7c7cc"
         />
         {/* FIX FOR FINDING 1 — surface the in-flight FX fetch, same as
                 DividendForm.tsx, so the user knows why 確認再投資 is disabled. */}

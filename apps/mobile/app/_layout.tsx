@@ -2,6 +2,7 @@ import "react-native-url-polyfill/auto";
 import * as Sentry from "@sentry/react-native";
 import { ClerkProvider, ClerkLoaded, useAuth } from "@clerk/clerk-expo";
 import { Slot, useRouter, useSegments } from "expo-router";
+import { StatusBar } from "expo-status-bar";
 import { useEffect } from "react";
 import { ActivityIndicator, View } from "react-native";
 import { tokenCache } from "@/lib/tokenCache";
@@ -100,6 +101,13 @@ export default Sentry.wrap(function RootLayout() {
 
   return (
     <ClerkProvider publishableKey={publishableKey} tokenCache={tokenCache}>
+      {/*
+        畫面全部是寫死的淺色底，狀態列固定黑字。不指定的話它跟著系統的深色模式
+        變白字，在淺色畫面上整排看不見。深色的畫面（鎖定畫面、付費牆、示範橫幅）
+        各自再掛一個 style="light"，後掛上的蓋過這個，卸載後自動回到黑字。
+        放在最前面，確保它是最早掛上、優先序最低的那一個。
+      */}
+      <StatusBar style="dark" />
       <ClerkLoaded>
         <InitialLayout />
       </ClerkLoaded>

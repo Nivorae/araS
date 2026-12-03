@@ -377,6 +377,7 @@ export default function DividendForm({
               }}
               keyboardType="decimal-pad"
               placeholder="例如 4.5"
+              placeholderTextColor="#c7c7cc"
             />
             <Text style={s.label}>股數</Text>
             <TextInput
@@ -388,6 +389,7 @@ export default function DividendForm({
               }}
               keyboardType="decimal-pad"
               placeholder="持股數"
+              placeholderTextColor="#c7c7cc"
             />
           </>
         ) : (
@@ -402,6 +404,7 @@ export default function DividendForm({
               }}
               keyboardType="decimal-pad"
               placeholder="實收總額"
+              placeholderTextColor="#c7c7cc"
             />
           </>
         )}
@@ -469,6 +472,7 @@ export default function DividendForm({
             setError(null);
           }}
           placeholder="選填"
+          placeholderTextColor="#c7c7cc"
         />
 
         {error && <Text style={s.error}>{error}</Text>}
