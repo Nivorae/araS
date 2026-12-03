@@ -1,11 +1,13 @@
 import { NotificationTypeV2, Subtype } from "@apple/app-store-server-library";
 import type {
+  JWSRenewalInfoDecodedPayload,
   JWSTransactionDecodedPayload,
   ResponseBodyV2DecodedPayload,
 } from "@apple/app-store-server-library";
 import { SubscriptionStatus } from "@prisma/client";
 import { deriveAppleAccountToken } from "@repo/shared";
 import { prisma } from "@/lib/prisma";
+import { entitles } from "@/services/entitlements.service";
 
 const DEV_PRODUCT_ID = "dev_test_premium";
 const ONE_YEAR_MS = 365 * 24 * 60 * 60 * 1000;
@@ -44,6 +46,19 @@ function resolveStatus(
   }
 }
 
+// Everything a verified Apple source (a notification, or a status lookup)
+// says about one subscription.
+export interface VerifiedSubscription {
+  appleAccountToken: string;
+  productId: string;
+  status: SubscriptionStatus;
+  expiresAt: Date;
+  environment: string;
+  // When Apple signed the data. Apple doesn't deliver in order, so older data
+  // must never overwrite newer.
+  lastSignedAt: Date;
+}
+
 export class SubscriptionService {
   // `transaction.appAccountToken` is `deriveAppleAccountToken(clerkUserId)`
   // (see @repo/shared) — set by the mobile purchase flow, not the raw Clerk
@@ -56,22 +71,48 @@ export class SubscriptionService {
   // over an older one.
   async upsertFromNotification(
     decoded: ResponseBodyV2DecodedPayload,
-    transaction: JWSTransactionDecodedPayload
+    transaction: JWSTransactionDecodedPayload,
+    renewalInfo?: JWSRenewalInfoDecodedPayload
   ): Promise<void> {
     const { appAccountToken, originalTransactionId, productId } = transaction;
     if (!appAccountToken || !originalTransactionId || !productId) {
       return;
     }
 
-    const signedAt = new Date(decoded.signedDate ?? Date.now());
-    const fields = {
-      appleAccountToken: appAccountToken,
-      productId,
-      status: resolveStatus(decoded.notificationType, decoded.subtype, transaction),
-      expiresAt: new Date(transaction.expiresDate ?? Date.now()),
-      environment: decoded.data?.environment ?? "Production",
-      lastSignedAt: signedAt,
-    };
+    const status = resolveStatus(decoded.notificationType, decoded.subtype, transaction);
+    // In a billing grace period the transaction has already expired; access
+    // runs until the renewal info's grace end. Using expiresDate here made
+    // isPremium() false for the whole grace period.
+    const expiresMs =
+      status === SubscriptionStatus.grace_period
+        ? (renewalInfo?.gracePeriodExpiresDate ?? transaction.expiresDate)
+        : transaction.expiresDate;
+
+    await this.apply(
+      {
+        appleAccountToken: appAccountToken,
+        productId,
+        status,
+        expiresAt: new Date(expiresMs ?? Date.now()),
+        environment: decoded.data?.environment ?? "Production",
+        lastSignedAt: new Date(decoded.signedDate ?? Date.now()),
+      },
+      originalTransactionId
+    );
+  }
+
+  // Status read straight from the App Store Server API (restore, or right after
+  // a purchase, before Apple's notification arrives). Same rules as a
+  // notification.
+  async upsertFromStatus(
+    fields: VerifiedSubscription,
+    originalTransactionId: string
+  ): Promise<void> {
+    await this.apply(fields, originalTransactionId);
+  }
+
+  private async apply(fields: VerifiedSubscription, originalTransactionId: string): Promise<void> {
+    const signedAt = fields.lastSignedAt;
     const isOlderThanThis = { OR: [{ lastSignedAt: null }, { lastSignedAt: { lt: signedAt } }] };
 
     // The usual case: this subscription already has a row.
@@ -84,15 +125,26 @@ export class SubscriptionService {
       return; // a newer notification for it was already applied
     }
 
-    // First notification for this subscription. appleAccountToken is unique,
-    // so a row may already hold it under another originalTransactionId — a
-    // dev row, or one written before this purchase. Apple-verified data
-    // replaces it unless that row has seen a newer notification.
+    // First data for this subscription. appleAccountToken is unique, so a row
+    // may already hold it under another originalTransactionId — a dev row, or
+    // one written before this purchase. Apple-verified data replaces it unless
+    // that row has seen newer data…
     const tokenRow = await prisma.subscription.findUnique({
-      where: { appleAccountToken: appAccountToken },
+      where: { appleAccountToken: fields.appleAccountToken },
     });
     if (tokenRow) {
       if (tokenRow.lastSignedAt && tokenRow.lastSignedAt >= signedAt) return;
+      // …or it is a live Production subscription and this is a Sandbox one: a
+      // paying user who also buys in a TestFlight build would otherwise lose
+      // premium when the sandbox subscription lapses after a few accelerated
+      // renewals, until their next real renewal.
+      if (
+        fields.environment === "Sandbox" &&
+        tokenRow.environment === "Production" &&
+        entitles(tokenRow)
+      ) {
+        return;
+      }
       await prisma.subscription.update({
         where: { id: tokenRow.id },
         data: { ...fields, originalTransactionId },
