@@ -7,6 +7,7 @@ import { Spinner } from "../../../components/ui/Spinner";
 import { BottomSheet } from "../../../components/ui/BottomSheet";
 import { api } from "../../../lib/api-client";
 import { useIsPremium } from "../../../hooks/useIsPremium";
+import { signOutAndClear } from "../../../components/layout/FinanceDataProvider";
 
 // Web port of apps/mobile/app/(app)/settings.tsx. Native-only rows are left
 // out on purpose: Face ID lock, the monthly push reminder, the IAP upgrade /
@@ -104,7 +105,7 @@ export default function MorePage() {
         return;
       }
       // Data + Clerk user are gone; web needs the destination spelled out.
-      await signOut({ redirectUrl: "/welcome" });
+      await signOutAndClear(() => signOut({ redirectUrl: "/welcome" }));
     } catch {
       setDeleteError("網路連線中斷，請稍後再試");
     } finally {
@@ -197,7 +198,7 @@ export default function MorePage() {
                 role="menuitem"
                 onClick={() => {
                   setMenuOpen(false);
-                  void signOut({ redirectUrl: "/welcome" });
+                  void signOutAndClear(() => signOut({ redirectUrl: "/welcome" }));
                 }}
                 className="flex w-full cursor-pointer items-center gap-2.5 px-4 py-3.5 text-left active:opacity-60"
               >

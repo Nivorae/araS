@@ -114,6 +114,51 @@ describe("finance store (web parity)", () => {
     expect(st.lastFetchedAt).toBeNull();
   });
 
+  it("transfer merges the returned entries instead of re-reading the list", async () => {
+    const s = await store();
+    const bank = { ...baseEntry, id: "bank", topCategory: "流動資金", value: 5000 } as Entry;
+    const card = { ...baseEntry, id: "card", topCategory: "負債", value: 3000 } as Entry;
+    s.setState({ entries: [bank, card] });
+    fetchMock.mockResolvedValueOnce(
+      ok({ from: { ...bank, value: 4000 }, to: { ...card, value: 2000, units: undefined } })
+    );
+
+    await s.getState().transferEntry({ fromEntryId: "bank", toEntryId: "card", amount: 1000 });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(s.getState().entries.map((e) => [e.id, e.value])).toEqual([
+      ["bank", 4000],
+      ["card", 2000],
+    ]);
+  });
+
+  it("guest transfers pay a liability down, like the server", async () => {
+    const s = await store();
+    const bank = { ...baseEntry, id: "bank", topCategory: "流動資金", value: 5000 } as Entry;
+    const card = { ...baseEntry, id: "card", topCategory: "負債", value: 3000 } as Entry;
+    s.setState({ isGuest: true, entries: [bank, card] });
+
+    await s.getState().transferEntry({ fromEntryId: "bank", toEntryId: "card", amount: 1000 });
+    expect(s.getState().entries.map((e) => e.value)).toEqual([4000, 2000]);
+
+    await expect(
+      s.getState().transferEntry({ fromEntryId: "bank", toEntryId: "card", amount: 2500 })
+    ).rejects.toMatchObject({ code: "INVALID_TRANSFER" });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("signing in after browsing as a guest drops the guest chart cache", async () => {
+    const s = await store();
+    s.setState({ isGuest: true, netWorthHistory: { "1y": [] }, lastFetchedAt: Date.now() });
+    fetchMock.mockResolvedValue(ok([baseEntry]));
+
+    await s.getState().fetchAll(true);
+
+    expect(s.getState().netWorthHistory).toEqual({});
+    expect(s.getState().entries).toEqual([baseEntry]);
+    expect(s.getState().loading).toBe(false);
+  });
+
   it("keeps the API error code on thrown errors", async () => {
     const s = await store();
     fetchMock.mockResolvedValueOnce({

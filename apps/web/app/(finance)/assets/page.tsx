@@ -24,7 +24,7 @@ import {
 } from "../../../components/finance/CategoryCardStack";
 
 export default function AssetsPage() {
-  const { entries, loading, refreshEntries } = useFinanceStore();
+  const { entries, loading, error, refreshEntries, fetchAll } = useFinanceStore();
   const { setAddAction } = useNavContext();
   const [showMenu, setShowMenu] = useState(false);
   const [menuExpanded, setMenuExpanded] = useState<string | null>(null);
@@ -99,7 +99,10 @@ export default function AssetsPage() {
   );
 
   const firstLoad = loading && entries.length === 0;
-  const isEmpty = !firstLoad && stackCategories.length === 0;
+  // A failed load is not an empty account: showing "add your first asset"
+  // there invites a returning user to re-create everything.
+  const loadFailed = !firstLoad && !!error && entries.length === 0;
+  const isEmpty = !firstLoad && !loadFailed && stackCategories.length === 0;
 
   const topHeightPct = isCardExpanded ? 28 : 40;
   const springTransition = {
@@ -122,6 +125,22 @@ export default function AssetsPage() {
         // Only the very first load (nothing cached) shows the spinner.
         <div className="flex h-full items-center justify-center text-[#374254]">
           <Spinner size={28} />
+        </div>
+      ) : loadFailed ? (
+        <div
+          role="alert"
+          className="flex h-full flex-col items-center justify-center gap-4 px-8 text-center"
+        >
+          <p className="text-[17px] font-bold text-[#1c1c1e]">無法載入資料</p>
+          <p className="text-[14px] text-[#6e6e73]">請確認網路連線後再試一次。</p>
+          <button
+            type="button"
+            // Only a signed-in load can fail (guest data is bundled).
+            onClick={() => void fetchAll(true, { force: true })}
+            className="min-h-11 rounded-full bg-[#1c1c1e] px-6 text-[15px] font-semibold text-white active:opacity-70"
+          >
+            重試
+          </button>
         </div>
       ) : isEmpty ? (
         // Empty: the whole body goes to the vortex — no $0 net worth, just the
