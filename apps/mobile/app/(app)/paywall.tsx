@@ -14,13 +14,24 @@ import { useLocalSearchParams, useRouter } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import { useAuth } from "@clerk/clerk-expo";
 import { Check, X } from "lucide-react-native";
-import Purchases, { PURCHASES_ERROR_CODE, type PurchasesPackage } from "react-native-purchases";
+import Purchases, {
+  INTRO_ELIGIBILITY_STATUS,
+  PURCHASES_ERROR_CODE,
+  type PurchasesPackage,
+} from "react-native-purchases";
 import { FREE_ENTRY_LIMIT } from "@repo/shared";
 import {
   SUBSCRIPTIONS_SUPPORTED,
   ensurePurchasesUser,
   isPurchasesConfigured,
 } from "@/lib/purchases";
+import {
+  OTHER_ACCOUNT_MESSAGE,
+  syncFailureMessage,
+  transactionIdsOf,
+  type EntitlementSyncResult,
+} from "@/lib/entitlementSync";
+import { introOfferText } from "@/lib/introOffer";
 import { enterDemo } from "@/lib/demo/session";
 import { useIsPremium } from "@/hooks/useIsPremium";
 import { FloatingCardsBackground } from "@/components/FloatingCardsBackground";
@@ -29,7 +40,10 @@ import { ANALYTICS_EVENTS, toPaywallSource, track } from "@/lib/analytics";
 
 const PREMIUM_FEATURES = [
   `資產／負債無限新增（免費版上限 ${FREE_ENTRY_LIMIT} 筆）`,
-  "保單新增、編輯、刪除",
+  // Only adding a policy is gated (insurance.service.ts create). Viewing,
+  // editing and deleting stay free, so a lapsed subscriber keeps control of
+  // what they already entered — the copy used to promise all three as premium.
+  "新增保單，整理保障內容與保費",
   "資產配置分析，掌握資產分佈與風險",
 ] as const;
 
@@ -44,6 +58,15 @@ const PACKAGE_LABELS: Record<string, string> = {
   MONTHLY: "月繳",
   WEEKLY: "週繳",
 };
+// How each plan's regular price recurs, for the intro-offer line.
+const PACKAGE_RENEWAL: Record<string, string> = {
+  ANNUAL: "每年",
+  SIX_MONTH: "每半年",
+  THREE_MONTH: "每季",
+  TWO_MONTH: "每兩個月",
+  MONTHLY: "每月",
+  WEEKLY: "每週",
+};
 const isAnnual = (pkg: PurchasesPackage) => String(pkg.packageType) === "ANNUAL";
 
 // Common view model for a selectable plan — real RevenueCat packages and the
@@ -53,6 +76,8 @@ interface PlanOption {
   label: string;
   priceString: string;
   bestValue: boolean;
+  /** Free-trial / intro-price terms, only when this Apple ID can still get them. */
+  introText?: string | null;
 }
 
 // Shown only when RevenueCat is genuinely unconfigured (Expo Go, where the
@@ -80,24 +105,58 @@ const RENEWAL_DISCLOSURE =
 
 // 購買後重讀權限的間隔：0、1、3、7、15、30 秒各讀一次。
 const ACTIVATION_RETRY_DELAYS_MS = [1_000, 2_000, 4_000, 8_000, 15_000] as const;
+// 第二次重讀（約 3 秒）還沒開通，就再請後端跟 Apple 核對一次。
+const RESYNC_AFTER_POLL = 2;
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /**
  * 購買完成後，等後端把這筆訂閱記上去。
  *
- * 後端只從 Apple 的 App Store Server Notification 得知購買，那則通知（加上
- * webhook 冷啟動）常常比 StoreKit 的完成畫面晚一點到：只讀一次權限很容易讀到
- * 「還不是 Premium」，使用者付了錢卻每個功能都還擋著、購買鈕也還在。所以退避
- * 重讀約 30 秒；refresh() 失敗時回 false，等同「還沒開通」，照樣繼續讀。
+ * 先請後端拿這筆交易直接跟 Apple 核對（sync），通常當場就開通。核對不成
+ * （後端或 Apple 暫時連不上、舊版後端沒有這支 API）就退回原本的做法：等
+ * Apple 的 App Store Server Notification —— 那則通知（加上 webhook 冷啟動）
+ * 常常比 StoreKit 的完成畫面晚一點到，所以退避重讀約 30 秒，中途再核對一次。
+ * refresh() 失敗時回 false，等同「還沒開通」，照樣繼續讀。
+ *
+ * 訂閱屬於另一個 araS 帳號（OTHER_ACCOUNT）時不必再等：等多久都不會開通到
+ * 這個帳號。
  */
-async function waitForPremium(refresh: () => Promise<boolean>): Promise<boolean> {
-  if (await refresh()) return true;
-  for (const ms of ACTIVATION_RETRY_DELAYS_MS) {
+async function waitForPremium(
+  sync: () => Promise<EntitlementSyncResult>,
+  refresh: () => Promise<boolean>
+): Promise<EntitlementSyncResult> {
+  let result = await sync();
+  if (result.isPremium || result.reason === "OTHER_ACCOUNT") return result;
+  if (await refresh()) return { isPremium: true };
+  for (const [i, ms] of ACTIVATION_RETRY_DELAYS_MS.entries()) {
     await sleep(ms);
-    if (await refresh()) return true;
+    if (await refresh()) return { isPremium: true };
+    if (i + 1 === RESYNC_AFTER_POLL) {
+      result = await sync();
+      if (result.isPremium || result.reason === "OTHER_ACCOUNT") return result;
+    }
   }
-  return false;
+  return result;
+}
+
+// Intro terms only for products this Apple ID can still get them on. RevenueCat
+// advises showing the regular price when eligibility is unknown rather than
+// promising a trial StoreKit then won't give.
+async function introEligibleProducts(pkgs: PurchasesPackage[]): Promise<Set<string>> {
+  const ids = pkgs.filter((p) => p.product.introPrice).map((p) => p.product.identifier);
+  if (ids.length === 0) return new Set();
+  try {
+    const eligibility = await Purchases.checkTrialOrIntroductoryPriceEligibility(ids);
+    return new Set(
+      ids.filter(
+        (id) =>
+          eligibility[id]?.status === INTRO_ELIGIBILITY_STATUS.INTRO_ELIGIBILITY_STATUS_ELIGIBLE
+      )
+    );
+  } catch {
+    return new Set();
+  }
 }
 
 export default function PaywallScreen() {
@@ -106,8 +165,9 @@ export default function PaywallScreen() {
   // 每個 router.push("/paywall") 都會帶 ?source=…（見 PAYWALL_SOURCES）。
   // 沒帶或帶了不認得的值一律收斂成 "unknown"，事件不會因此漏掉。
   const { source } = useLocalSearchParams<{ source?: string }>();
-  const { isPremium, refresh } = useIsPremium();
+  const { isPremium, refresh, sync } = useIsPremium();
   const [packages, setPackages] = useState<PurchasesPackage[]>([]);
+  const [introEligible, setIntroEligible] = useState<ReadonlySet<string>>(new Set());
   const [loading, setLoading] = useState(true);
   // 方案「載入失敗」（多半是網路）和「真的沒有上架的方案」要分開說：前者可以重試。
   const [offeringsError, setOfferingsError] = useState(false);
@@ -153,7 +213,11 @@ export default function PaywallScreen() {
     setLoading(true);
     setOfferingsError(false);
     Purchases.getOfferings()
-      .then((offerings) => setPackages(offerings.current?.availablePackages ?? []))
+      .then((offerings) => {
+        const available = offerings.current?.availablePackages ?? [];
+        setPackages(available);
+        void introEligibleProducts(available).then(setIntroEligible);
+      })
       .catch(() => {
         setPackages([]);
         setOfferingsError(true);
@@ -175,10 +239,18 @@ export default function PaywallScreen() {
         label: PACKAGE_LABELS[String(pkg.packageType)] ?? pkg.product.title,
         priceString: pkg.product.priceString,
         bestValue: isAnnual(pkg),
+        introText:
+          pkg.product.introPrice && introEligible.has(pkg.product.identifier)
+            ? introOfferText(
+                pkg.product.introPrice,
+                pkg.product.priceString,
+                PACKAGE_RENEWAL[String(pkg.packageType)] ?? ""
+              )
+            : null,
       }));
     }
     return previewMode ? PREVIEW_PLANS : [];
-  }, [packages, previewMode]);
+  }, [packages, previewMode, introEligible]);
 
   // Default to the best-value plan once plans are known, if nothing's picked.
   useEffect(() => {
@@ -209,24 +281,28 @@ export default function PaywallScreen() {
     setPurchasing(true);
     try {
       if (!(await confirmPurchasesUser())) return;
-      const { customerInfo } = await Purchases.purchasePackage(pkg);
+      const { customerInfo, transaction } = await Purchases.purchasePackage(pkg);
       // 是不是試用期：看 RevenueCat 回傳的 entitlement periodType。這裡只用來
-      // 分析，權限判定仍然只認後端（下面的 refresh()）。
+      // 分析，權限判定仍然只認後端（下面的 sync／refresh）。
       const isTrial = Object.values(customerInfo?.entitlements?.active ?? {}).some(
         (entitlement) => String(entitlement.periodType) === "TRIAL"
       );
       track(ANALYTICS_EVENTS.SUBSCRIBE_SUCCESS, { plan, is_trial: isTrial });
-      // The backend learns of the purchase via Apple's server notification, so
-      // re-read entitlement status now rather than waiting for the next app
-      // launch — otherwise the just-upgraded user still reads as free. The
-      // notification often lands a moment after StoreKit's sheet closes, hence
-      // the polling; only claim success once the backend agrees.
+      // Re-check entitlement now rather than at the next launch — otherwise the
+      // just-upgraded user still reads as free. Only claim success once the
+      // backend agrees (see waitForPremium).
       setActivating(true);
-      if (await waitForPremium(refresh)) {
+      const ids = transactionIdsOf(customerInfo, [transaction?.transactionIdentifier]);
+      const result = await waitForPremium(() => sync(ids), refresh);
+      if (result.isPremium) {
         Alert.alert("完成", "感謝訂閱！");
+      } else if (result.reason === "OTHER_ACCOUNT") {
+        // 這個 Apple ID 原本就有訂閱，是在別的 araS 帳號下買的：StoreKit 沒有
+        // 重複收費，但也開通不到現在這個帳號。
+        Alert.alert("無法開通", OTHER_ACCOUNT_MESSAGE);
       } else {
-        // 錢已經付了，只是後端還沒收到 Apple 的通知：不能說「完成」，也不是失敗。
-        // 之後回到 App 時 PremiumProvider 會再讀一次。
+        // 錢已經付了，只是後端還沒確認：不能說「完成」，也不是失敗。之後回到
+        // App 時 PremiumProvider 會再讀一次。
         Alert.alert("感謝訂閱", "購買完成，權限開通可能需要幾分鐘");
       }
     } catch (e) {
@@ -237,6 +313,26 @@ export default function PaywallScreen() {
         // 「詢問購買」（家人共享的孩子帳號）或需要額外確認的付款：還沒失敗，
         // 核准後 Apple 會通知後端，下次回到 App 時（PremiumProvider）就會讀到。
         Alert.alert("購買處理中", "等待核准，核准後會自動開通");
+      } else if (
+        err.code === PURCHASES_ERROR_CODE.PRODUCT_ALREADY_PURCHASED_ERROR ||
+        err.code === PURCHASES_ERROR_CODE.RECEIPT_ALREADY_IN_USE_ERROR
+      ) {
+        // 這個 Apple ID 已經擁有這個方案，或它的收據在 RevenueCat 歸另一個 app
+        // user（= 另一個 araS 帳號）：都不是單純的購買失敗。請後端直接跟 Apple
+        // 核對，是這個帳號買的就開通。
+        setActivating(true);
+        const info = await Purchases.getCustomerInfo().catch(() => null);
+        const result = await sync(transactionIdsOf(info));
+        if ((await refresh()) || result.isPremium) {
+          Alert.alert("已開通", "你的 Premium 權限已恢復。");
+        } else {
+          Alert.alert(
+            "無法確認訂閱",
+            result.reason === "OTHER_ACCOUNT"
+              ? OTHER_ACCOUNT_MESSAGE
+              : "此 Apple ID 的訂閱無法確認屬於這個帳號。若是用另一個 araS 帳號購買的，請登入當時購買的帳號；否則請稍後按「回復購買」。"
+          );
+        }
       } else {
         Alert.alert("購買失敗", err.message ?? "請稍後再試");
       }
@@ -244,7 +340,7 @@ export default function PaywallScreen() {
       setActivating(false);
       setPurchasing(false);
     }
-  }, [previewMode, packages, selectedId, refresh, confirmPurchasesUser]);
+  }, [previewMode, packages, selectedId, refresh, sync, confirmPurchasesUser]);
 
   // Apple guideline 3.1.1 requires a distinct, user-initiated Restore control
   // for any restorable IAP — restoring silently on launch is explicitly not
@@ -253,9 +349,14 @@ export default function PaywallScreen() {
   // In practice a returning user rarely needs it: the backend keys entitlement
   // off deriveAppleAccountToken(clerkUserId), so signing in on a new device
   // already reads as premium without restoring anything. It matters when the
-  // App Store has a subscription our own records don't — a missed server
-  // notification, or a purchase made under a different account — which is
-  // exactly what restorePurchases resyncs.
+  // App Store has a subscription our own records don't — its server
+  // notification never reached us (Apple doesn't resend those), or it was
+  // bought while signed in to a different araS account.
+  //
+  // restorePurchases() only re-syncs receipts with RevenueCat; nothing in it
+  // reaches our backend. The sync call after it does: the backend checks those
+  // transactions with Apple, records a subscription bought by this account, and
+  // says which of the two cases it is when it can't.
   const handleRestore = useCallback(async () => {
     if (previewMode) {
       Alert.alert(
@@ -267,16 +368,29 @@ export default function PaywallScreen() {
     setRestoring(true);
     try {
       if (!(await confirmPurchasesUser())) return;
-      await Purchases.restorePurchases();
+      let info: Awaited<ReturnType<typeof Purchases.restorePurchases>> | null = null;
+      let receiptElsewhere = false;
+      try {
+        info = await Purchases.restorePurchases();
+      } catch (e) {
+        // RevenueCat keeps this Apple ID's receipt with the app user that made
+        // it — app user ids come from araS accounts, so another araS account.
+        // Still ask the backend: this account may have a subscription of its own.
+        if ((e as { code?: string }).code !== PURCHASES_ERROR_CODE.RECEIPT_ALREADY_IN_USE_ERROR) {
+          throw e;
+        }
+        receiptElsewhere = true;
+      }
+      const synced = await sync(transactionIdsOf(info));
       // Entitlement is decided by our backend, never by RevenueCat's
-      // client-side CustomerInfo — so report whatever the re-read says, not
-      // what the restore call returned.
-      const restored = await refresh();
+      // client-side CustomerInfo. refresh() also covers a backend that predates
+      // the sync route.
+      const restored = (await refresh()) || synced.isPremium;
       Alert.alert(
         restored ? "已回復購買" : "找不到可回復的購買",
         restored
           ? "你的 Premium 權限已恢復。"
-          : "此 Apple ID 沒有可回復的有效訂閱。若你確定已訂閱，請確認登入的是購買時使用的 Apple ID。"
+          : syncFailureMessage(receiptElsewhere ? "OTHER_ACCOUNT" : synced.reason)
       );
     } catch (e) {
       const err = e as { message?: string };
@@ -284,7 +398,7 @@ export default function PaywallScreen() {
     } finally {
       setRestoring(false);
     }
-  }, [previewMode, refresh, confirmPurchasesUser]);
+  }, [previewMode, refresh, sync, confirmPurchasesUser]);
 
   return (
     <View style={s.root}>
@@ -359,6 +473,9 @@ export default function PaywallScreen() {
                         <View style={s.packageInfo}>
                           <Text style={s.packageTitle}>{plan.label}</Text>
                           <Text style={s.packagePrice}>{plan.priceString}</Text>
+                          {plan.introText ? (
+                            <Text style={s.packageIntro}>{plan.introText}</Text>
+                          ) : null}
                         </View>
                         {plan.bestValue ? (
                           <View style={s.badge}>
@@ -606,6 +723,7 @@ const s = StyleSheet.create({
   packageInfo: { flex: 1, gap: 2 },
   packageTitle: { fontSize: 16, fontWeight: "700", color: "#ffffff" },
   packagePrice: { fontSize: 13, color: "rgba(255,255,255,0.6)" },
+  packageIntro: { fontSize: 12, fontWeight: "600", color: "rgba(255,255,255,0.85)" },
   badge: {
     backgroundColor: "#ff2d78",
     borderRadius: 100,

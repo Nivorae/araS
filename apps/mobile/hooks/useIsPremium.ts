@@ -10,6 +10,12 @@ import {
 import { createElement } from "react";
 import { AppState } from "react-native";
 import { useApi } from "@/lib/api";
+import {
+  ENTITLEMENT_SYNC_PATH,
+  SYNC_UNAVAILABLE,
+  normalizeSyncResult,
+  type EntitlementSyncResult,
+} from "@/lib/entitlementSync";
 import { isDemoActive, useDemoStore } from "@/store/demoStore";
 
 export interface PremiumState {
@@ -26,6 +32,13 @@ export interface PremiumState {
    * provider's `isPremium` state won't have re-rendered yet at the call site.
    */
   refresh: () => Promise<boolean>;
+  /**
+   * Has the backend check these StoreKit transaction ids with Apple and record
+   * an active subscription bought by this account (see lib/entitlementSync).
+   * Never rejects: a failure, or a backend without the route, resolves to
+   * reason UNAVAILABLE, and callers fall back to refresh().
+   */
+  sync: (transactionIds: string[]) => Promise<EntitlementSyncResult>;
 }
 
 const PremiumContext = createContext<PremiumState | null>(null);
@@ -64,6 +77,22 @@ export function PremiumProvider({ children }: { children: ReactNode }) {
     }
   }, [api]);
 
+  const sync = useCallback(
+    async (transactionIds: string[]): Promise<EntitlementSyncResult> => {
+      if (isDemoActive()) return { isPremium: true };
+      try {
+        const result = normalizeSyncResult(
+          await api.post<unknown>(ENTITLEMENT_SYNC_PATH, { transactionIds })
+        );
+        if (result.isPremium) setIsPremium(true);
+        return result;
+      } catch {
+        return SYNC_UNAVAILABLE;
+      }
+    },
+    [api]
+  );
+
   // `api` is referentially stable across renders (see useApi), so this runs
   // exactly once for the lifetime of the authenticated session.
   useEffect(() => {
@@ -94,8 +123,10 @@ export function PremiumProvider({ children }: { children: ReactNode }) {
   // this component, however unrelated.
   const value = useMemo(
     () =>
-      demoActive ? { isPremium: true, loading: false, refresh } : { isPremium, loading, refresh },
-    [demoActive, isPremium, loading, refresh]
+      demoActive
+        ? { isPremium: true, loading: false, refresh, sync }
+        : { isPremium, loading, refresh, sync },
+    [demoActive, isPremium, loading, refresh, sync]
   );
 
   return createElement(PremiumContext.Provider, { value }, children);
