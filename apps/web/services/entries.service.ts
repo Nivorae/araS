@@ -139,11 +139,17 @@ export class EntryLimitError extends Error {
 // The per-user advisory lock (released at commit) serialises concurrent
 // creates for one user — without it, parallel requests could all count
 // below the cap and all insert.
+//
+// `isPremium` is resolved by the caller before the transaction opens: looked
+// up in here, it ran on the global client while the transaction held its own
+// pooled connection, so each create needed two — and with connection_limit=1
+// (Supabase's serverless advice) it would wait on itself until timeout.
 export async function assertCanCreateEntry(
   tx: Prisma.TransactionClient,
-  userId: string
+  userId: string,
+  isPremium: boolean
 ): Promise<void> {
-  if (await entitlementsService.isPremium(userId)) return;
+  if (isPremium) return;
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${userId}))`;
   const count = await tx.entry.count({ where: { userId } });
   if (count >= FREE_ENTRY_LIMIT) throw new EntryLimitError();
@@ -232,9 +238,10 @@ export class EntriesService {
     const { units, pricePerShare, stockCode, bankCode, createdAt, note, includeInChart, ...rest } =
       data;
     const timestamp = createdAt ? new Date(createdAt) : undefined;
+    const premium = await entitlementsService.isPremium(userId);
 
     const entry = await prisma.$transaction(async (tx) => {
-      await assertCanCreateEntry(tx, userId);
+      await assertCanCreateEntry(tx, userId, premium);
       const created = await tx.entry.create({
         data: {
           ...rest,

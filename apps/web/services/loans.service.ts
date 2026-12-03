@@ -3,6 +3,7 @@ import { d } from "@/lib/serialize";
 import type { CreateLoan, UpdateLoan, UpdateLoanRate } from "@repo/shared";
 import { calculateLoanStatus } from "@repo/shared";
 import { assertCanCreateEntry } from "@/services/entries.service";
+import { entitlementsService } from "@/services/entitlements.service";
 import { lockEntries, postHistory } from "@/services/history-ledger";
 
 function serializeLoan<
@@ -55,9 +56,10 @@ export class LoansService {
       includeInChart,
     } = data;
 
+    const premium = await entitlementsService.isPremium(userId);
     return prisma.$transaction(async (tx) => {
       // A loan is a 負債 Entry row, so it counts toward the free-plan cap.
-      await assertCanCreateEntry(tx, userId);
+      await assertCanCreateEntry(tx, userId, premium);
 
       const entry = await tx.entry.create({
         data: {
