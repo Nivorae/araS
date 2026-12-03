@@ -12,11 +12,16 @@ const TOP_PAD = 10;
 const TOOLTIP_W = 168;
 const MAX_X_LABELS = 6;
 
-function formatY(value: number): string {
+// Ticks sit at quarters of a 1 / 2 / 2.5 / 5 / 10 step, so whole-number labels
+// printed 1.5M as "2M" (next to the real 2M) and a 2.5M top line as "3M".
+// Same rule as the web chart (apps/web/components/finance/NetWorthChart.tsx).
+const compact = (n: number) => String(Math.round(n * 100) / 100);
+
+export function formatY(value: number): string {
   const abs = Math.abs(value);
   const sign = value < 0 ? "-" : "";
-  if (abs >= 1_000_000) return `${sign}${Math.round(abs / 1_000_000)}M`;
-  if (abs >= 1000) return `${sign}${Math.round(abs / 1000)}k`;
+  if (abs >= 1_000_000) return `${sign}${compact(abs / 1_000_000)}M`;
+  if (abs >= 1000) return `${sign}${compact(abs / 1000)}k`;
   return `${Math.round(value)}`;
 }
 
@@ -193,6 +198,10 @@ export function NetWorthChart({ data }: { data: NetWorthPoint[] }) {
           <Text
             key={`ylabel-${i}`}
             numberOfLines={1}
+            // Decimal labels ("18.75M") can be wider than the axis gutter; shrink
+            // them a little rather than truncate the number to "18.7…".
+            adjustsFontSizeToFit
+            minimumFontScale={0.75}
             style={[s.yLabel, { top: yFor(v) - 7, width: Y_AXIS_W - 4 }]}
           >
             {formatY(v)}
