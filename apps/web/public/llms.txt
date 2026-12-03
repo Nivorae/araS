@@ -2,15 +2,15 @@
 
 > araS（arasasset.com）是一款繁體中文的個人資產管理工具，將資產、負債、
 > 收支交易、投資組合、保險與退休規劃整合在單一介面，即時計算並呈現個人淨值。
-> 提供 iOS、Android 與網頁版，透過 Google 或 LINE 帳號登入，資料以 HTTPS
-> 加密傳輸且僅與使用者本人的帳號關聯。
+> 提供 iOS App 與網頁版（Android App 尚未上架，Android 使用者可直接使用網頁版），
+> 透過 Google 或 LINE 帳號登入，資料以 HTTPS 加密傳輸且僅與使用者本人的帳號關聯。
 
 ## 重點資訊
 
 - 名稱：araS（讀作 a-ra-s；與工業軟體 Aras Corp、艾瑞斯資訊無關）
 - 開發者：前端工程師 KO CHUAN LI，獨力開發與維護
 - 類別：個人理財 / 資產管理 / 淨值追蹤
-- 平台：iOS App、Android App、網頁版（arasasset.com）
+- 平台：iOS App、網頁版（arasasset.com）；Android App 尚未上架，Android 使用者可直接使用網頁版
 - 登入方式：Google、LINE 第三方帳號登入，免密碼
 - 價格：免費使用；提供付費訂閱方案 Premium（透過 Apple App Store 內購）
 - 語言／地區：繁體中文，主要面向台灣使用者

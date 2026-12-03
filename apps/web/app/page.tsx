@@ -16,6 +16,10 @@ const DESCRIPTION =
 // go live — keep them in sync with the download links in landing-content.tsx.
 const SAME_AS = ["https://apps.apple.com/tw/app/id6785747999"];
 
+// The App Store build version. tests/landing/public-site.test.tsx fails when it
+// drifts from apps/mobile/app.json `expo.version`, so bump it with each release.
+const SOFTWARE_VERSION = "1.6";
+
 export const metadata: Metadata = {
   title: { absolute: TITLE },
   description: DESCRIPTION,
@@ -32,12 +36,16 @@ export const metadata: Metadata = {
   ],
   alternates: { canonical: "/" },
   robots: { index: true, follow: true },
+  // Safari's Smart App Banner: "Open" for people who have the app, "Get" otherwise.
+  itunes: { appId: "6785747999" },
   openGraph: {
     title: TITLE,
     description: DESCRIPTION,
     url: "/",
     siteName: "araS",
-    images: [{ url: "/landing/og-image.png", width: 1200, height: 630 }],
+    images: [
+      { url: "/landing/og-image.png", width: 1200, height: 630, alt: "araS 個人資產管理工具" },
+    ],
     locale: "zh_TW",
     type: "website",
   },
@@ -85,8 +93,9 @@ const jsonLd = {
       name: "araS",
       description: DESCRIPTION,
       applicationCategory: "FinanceApplication",
-      operatingSystem: "iOS, Android, Web",
-      softwareVersion: "1.4",
+      // No Android until the Play release ships — see docs/TODO.md §B.
+      operatingSystem: "iOS, Web",
+      softwareVersion: SOFTWARE_VERSION,
       url: siteUrl,
       publisher: { "@id": `${siteUrl}/#organization` },
       offers: { "@type": "Offer", price: "0", priceCurrency: "TWD" },
@@ -107,7 +116,10 @@ export default function LandingPage() {
   return (
     <>
       <JsonLd data={jsonLd} />
-      <LandingContent />
+      {/* The year is computed here, at prerender time, and handed to the client
+          component; computing it in the browser would mismatch the cached
+          HTML (and throw a hydration error) from each 1 January until the next deploy. */}
+      <LandingContent year={new Date().getFullYear()} />
     </>
   );
 }

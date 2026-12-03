@@ -231,10 +231,12 @@ function SituationCard({
 /*  Page                                                                       */
 /* -------------------------------------------------------------------------- */
 
-export function LandingContent() {
+export function LandingContent({ year }: { year: number }) {
   return (
     <MotionConfig reducedMotion="user">
-      <div className="min-h-screen overflow-x-hidden bg-white text-[#1c1c1e]">
+      {/* overflow-x-clip, not -hidden: "hidden" makes this div a scroll container,
+          which the sticky header would then stick to instead of the viewport. */}
+      <div className="min-h-screen overflow-x-clip bg-white text-[#1c1c1e]">
         <NavBar />
         <main>
           <Hero />
@@ -243,7 +245,7 @@ export function LandingContent() {
           <Faq />
           <CtaBand />
         </main>
-        <Footer />
+        <Footer year={year} />
       </div>
     </MotionConfig>
   );
@@ -263,21 +265,23 @@ function NavBar() {
           <span className="text-lg font-bold tracking-tight">araS</span>
         </Link>
         <div className="flex items-center gap-2 sm:gap-3">
+          {/* Hidden on phones (it's in the footer): with all three links the
+              row needs ~360px and the CJK labels break mid-word below that. */}
           <Link
             href={PRIVACY_HREF}
-            className="rounded-full px-3 py-2 text-sm font-medium text-[#8e8e93] transition-colors hover:text-[#1c1c1e]"
+            className="hidden rounded-full px-3 py-2 text-sm font-medium whitespace-nowrap text-[#6b6b70] transition-colors hover:text-[#1c1c1e] sm:block"
           >
             隱私政策
           </Link>
           <Link
             href={webAppHref}
-            className="rounded-full px-3 py-2 text-sm font-medium text-[#8e8e93] transition-colors hover:text-[#1c1c1e]"
+            className="rounded-full px-3 py-2 text-sm font-medium whitespace-nowrap text-[#6b6b70] transition-colors hover:text-[#1c1c1e]"
           >
             網頁版
           </Link>
           <a
             href={DOWNLOAD_HREF}
-            className="inline-flex items-center gap-1.5 rounded-full bg-[#374254] px-4 py-2 text-sm font-semibold text-white transition-transform hover:scale-[1.03] active:scale-95"
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-[#374254] px-4 py-2 text-sm font-semibold whitespace-nowrap text-white transition-transform hover:scale-[1.03] active:scale-95"
           >
             <Download size={15} strokeWidth={2.5} />
             下載
@@ -312,7 +316,11 @@ function Hero() {
       />
 
       <div className="relative mx-auto max-w-6xl px-5 pt-14 pb-4 text-center sm:px-8 sm:pt-20">
-        <motion.div initial="hidden" animate="show" variants={stagger}>
+        {/* initial={false} (inherited by the children) renders the hero in its
+            final "show" state on the server. Starting from "hidden" put
+            opacity:0 into the static HTML, so the headline, CTA and LCP phone
+            stayed invisible until the JS bundle hydrated. */}
+        <motion.div initial={false} animate="show" variants={stagger}>
           <motion.div variants={fadeUp} className="mb-6 flex justify-center">
             <Image
               src="/icons/icon.svg"
@@ -351,14 +359,14 @@ function Hero() {
               <Download size={18} strokeWidth={2.5} />
               免費下載使用
             </a>
-            <p className="text-sm text-[#a1a1a6]">Google／LINE 一鍵登入・資料加密保護</p>
+            <p className="text-sm text-[#6b6b70]">Google／LINE 一鍵登入・資料加密保護</p>
           </motion.div>
         </motion.div>
       </div>
 
-      {/* 手機扇形 */}
+      {/* 手機扇形 — initial={false} for the same reason as above */}
       <motion.div
-        initial="hidden"
+        initial={false}
         animate="show"
         variants={stagger}
         className="relative mx-auto mt-6 flex max-w-6xl items-start justify-center px-5 pb-16 sm:px-8"
@@ -394,8 +402,8 @@ function Showcase() {
           一個 App，管理你的全部財務
         </h2>
         <p className="mx-auto mt-4 max-w-lg text-base text-[#6b6b70] sm:text-lg">
-          從日常收支到長期規劃，araS 內建你需要的每一個模組，不必再切換多個工具。提供 iOS、Android
-          與網頁版，用 Google 或 LINE 帳號登入，免記密碼。
+          從日常收支到長期規劃，araS 內建你需要的每一個模組，不必再切換多個工具。提供 iOS App
+          與網頁版，Android 使用者可直接使用網頁版；用 Google 或 LINE 帳號登入，免記密碼。
         </p>
       </motion.div>
 
@@ -536,7 +544,7 @@ function FeatureCard({ feature, align }: { feature: Feature; align: "left" | "ri
       </span>
       <span className="min-w-0">
         <span className="block text-[15px] font-semibold text-[#1c1c1e]">{feature.title}</span>
-        <span className="block text-[13px] text-[#8e8e93]">{feature.desc}</span>
+        <span className="block text-[13px] text-[#6b6b70]">{feature.desc}</span>
       </span>
     </motion.div>
   );
@@ -663,16 +671,16 @@ function CtaBand() {
 
 /* ------------------------------- Footer ----------------------------------- */
 
-function Footer() {
+function Footer({ year }: { year: number }) {
   return (
     <footer className="border-t border-black/5 bg-white">
       <div className="mx-auto flex max-w-6xl flex-col items-center justify-between gap-4 px-5 py-8 sm:flex-row sm:px-8">
         <div className="flex items-center gap-2">
           <Image src="/icons/icon.svg" alt="araS" width={22} height={22} className="rounded-md" />
           <span className="text-sm font-semibold">araS</span>
-          <span className="text-sm text-[#a1a1a6]">個人資產管理工具</span>
+          <span className="text-sm text-[#6b6b70]">個人資產管理工具</span>
         </div>
-        <div className="flex flex-wrap items-center justify-center gap-x-5 gap-y-2 text-sm text-[#8e8e93]">
+        <div className="flex flex-wrap items-center justify-center gap-x-5 gap-y-2 text-sm text-[#6b6b70]">
           <Link href="/about" className="transition-colors hover:text-[#1c1c1e]">
             關於
           </Link>
@@ -685,7 +693,7 @@ function Footer() {
           <Link href="/support" className="transition-colors hover:text-[#1c1c1e]">
             支援
           </Link>
-          <span className="text-[#c7c7cc]">© {new Date().getFullYear()} araS</span>
+          <span>© {year} araS</span>
         </div>
       </div>
     </footer>

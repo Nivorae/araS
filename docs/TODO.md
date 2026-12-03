@@ -198,6 +198,9 @@ Play Console 端（**只能由你在後台做**）：
 
 之後才需要做（不阻塞首發）：
 
+- [ ] 正式版上架後，把網站上「Android App 尚未上架」的說法改回來（2026-12-03 改的
+      12 處，都在 `apps/web/`）：`app/page.tsx` 的 `operatingSystem`、`app/landing-faq.ts`
+      Q1／Q7、`app/landing-content.tsx` Showcase 段、`app/about/page.tsx`、`public/llms*.txt`
 - [ ] `eas.json` 的 `submit.production` 目前**只有 ios**。要用 `eas submit
 --platform android` 自動送件，需要 Google Cloud service account JSON 並在
       Play Console 授權；首版手動上傳之後再補，可省下之後每次的手動步驟

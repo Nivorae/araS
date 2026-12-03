@@ -13,7 +13,7 @@ export interface FaqItem {
 export const LANDING_FAQ: FaqItem[] = [
   {
     q: "araS 是什麼？",
-    a: "araS 是一款個人資產管理工具，把資產、負債、收支交易、投資組合、保險與退休規劃整合在同一個介面，即時計算並呈現你的淨值全貌。提供 iOS、Android 與網頁版。",
+    a: "araS 是一款個人資產管理工具，把資產、負債、收支交易、投資組合、保險與退休規劃整合在同一個介面，即時計算並呈現你的淨值全貌。提供 iOS App 與網頁版（arasasset.com）；Android App 尚未上架，Android 使用者可直接使用網頁版。",
   },
   {
     q: "araS 免費嗎？",
@@ -37,7 +37,7 @@ export const LANDING_FAQ: FaqItem[] = [
   },
   {
     q: "網頁版和手機 App 的資料會同步嗎？",
-    a: "會。網頁版與 iOS、Android App 共用同一個帳號與同一份資料，在任一裝置登入後都會即時同步。",
+    a: "會。網頁版與 iOS App 共用同一個帳號與同一份資料，在任一裝置登入後都會即時同步。",
   },
   {
     q: "要怎麼刪除我的帳號與資料？",

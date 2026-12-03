@@ -2,12 +2,32 @@ import type { Metadata } from "next";
 import { JsonLd } from "@/components/json-ld";
 import { breadcrumbJsonLd, faqPageJsonLd } from "@/lib/structured-data";
 
+const TITLE = "支援與聯絡";
+const DESCRIPTION =
+  "araS 個人資產管理工具的使用支援與聯絡方式：如何登入、資料安全、如何刪除帳號與資料。";
+
 export const metadata: Metadata = {
-  title: "支援與聯絡",
-  description:
-    "araS 個人資產管理工具的使用支援與聯絡方式：如何登入、資料安全、如何刪除帳號與資料。",
+  title: TITLE,
+  description: DESCRIPTION,
   alternates: { canonical: "/support" },
   robots: { index: true, follow: true },
+  openGraph: {
+    title: `${TITLE}｜araS`,
+    description: DESCRIPTION,
+    url: "/support",
+    siteName: "araS",
+    images: [
+      { url: "/landing/og-image.png", width: 1200, height: 630, alt: "araS 個人資產管理工具" },
+    ],
+    locale: "zh_TW",
+    type: "website",
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: `${TITLE}｜araS`,
+    description: DESCRIPTION,
+    images: ["/landing/og-image.png"],
+  },
 };
 
 const CONTACT_EMAIL = "milk88084@gmail.com";
@@ -55,10 +75,8 @@ export default function SupportPage() {
 
         <h3 className="mt-4 font-semibold">我的資料安全嗎？</h3>
         <p>
-          你的資料以加密連線（HTTPS）傳輸，並僅與你的帳號關聯，只有你本人能存取。我們不會販售你的個人資料，
-          也不會用於廣告追蹤。詳見我們的
+          你的資料以加密連線（HTTPS）傳輸，並僅與你的帳號關聯，只有你本人能存取。我們不會販售你的個人資料，也不會用於廣告追蹤。詳見我們的
           <a className="text-[#374254] underline" href="/privacy">
-            {" "}
             隱私權政策
           </a>
           。
@@ -72,8 +90,7 @@ export default function SupportPage() {
         </p>
         <p className="mt-2">
           若你無法登入
-          App，也可以請我們代為刪除：請寄信至上方電子郵件，主旨註明「刪除帳號」，並使用你註冊時的電子郵件來信。我們會在收到請求後的合理期間內，
-          永久刪除你的帳號與所有相關資料。
+          App，也可以請我們代為刪除：請寄信至上方電子郵件，主旨註明「刪除帳號」，並使用你註冊時的電子郵件來信。我們會在收到請求後的合理期間內，永久刪除你的帳號與所有相關資料。
         </p>
       </Section>
 
