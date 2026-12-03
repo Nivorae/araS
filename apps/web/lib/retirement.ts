@@ -149,7 +149,8 @@ export function fmtWan(v: number): string {
 }
 
 export function fmtY(v: number): string {
-  if (v >= 1e8) return `${(v / 1e8).toFixed(0)}億`;
+  // One decimal: a 1.5億 tick must not read 2億.
+  if (v >= 1e8) return `${Math.round(v / 1e7) / 10}億`;
   if (v >= 1e4) return `${Math.round(v / 1e4).toLocaleString("zh-TW")}萬`;
   return v.toLocaleString("zh-TW", { maximumFractionDigits: 0 });
 }

@@ -14,6 +14,7 @@ import { useFinanceStore } from "../../store/useFinanceStore";
 import { formatCurrency, formatThousands, toIntegerDigits } from "../../lib/format";
 import { buildYfSymbol, STOCK_CATS } from "../../lib/stockSymbol";
 import { fetchTwdQuote } from "../../lib/twdQuote";
+import { toISODate } from "../../lib/date";
 import { CATEGORIES } from "./categoryConfig";
 import { TransferEntryPage } from "./TransferEntryPage";
 import { DividendSection } from "./DividendSection";
@@ -30,6 +31,11 @@ interface Props {
   /** ✏️ — edit the entry's basic info. */
   onEdit: (entry: Entry) => void;
   onDelete: (id: string) => Promise<void>;
+  /**
+   * Bumped by the host when a form saved on top of this page (e.g. 新增記錄),
+   * so the records, units, cost and P&L below refetch instead of going stale.
+   */
+  refreshKey?: number;
 }
 
 const STOCK_PICKER_CATEGORIES: readonly string[] = STOCK_CATS;
@@ -184,7 +190,15 @@ function HistoryRow({
 
 // ─── Main ────────────────────────────────────────────────────────────────────
 
-export function EntryDetailPage({ open, entryId, onClose, onAddRecord, onEdit, onDelete }: Props) {
+export function EntryDetailPage({
+  open,
+  entryId,
+  onClose,
+  onAddRecord,
+  onEdit,
+  onDelete,
+  refreshKey = 0,
+}: Props) {
   const entry = useFinanceStore((s) =>
     entryId ? s.entries.find((e) => e.id === entryId) : undefined
   );
@@ -259,6 +273,13 @@ export function EntryDetailPage({ open, entryId, onClose, onAddRecord, onEdit, o
     void fetchHistory();
   }, [open, entryId, fetchHistory]);
 
+  const seenRefreshKey = useRef(refreshKey);
+  useEffect(() => {
+    if (refreshKey === seenRefreshKey.current) return;
+    seenRefreshKey.current = refreshKey;
+    if (open) void fetchHistory();
+  }, [refreshKey, open, fetchHistory]);
+
   // Quote — only re-runs when the stock changes, not on every entry update.
   const stockCode = entry?.stockCode;
   const subCategory = entry?.subCategory;
@@ -298,7 +319,9 @@ export function EntryDetailPage({ open, entryId, onClose, onAddRecord, onEdit, o
 
   function openEdit(h: EntryHistory) {
     setEditNote(h.note ?? "");
-    setEditDate(h.createdAt.split("T")[0] ?? "");
+    // The list shows local dates; the UTC date of a record stamped between
+    // 00:00 and 07:59 in Taiwan is the day before.
+    setEditDate(toISODate(new Date(h.createdAt)));
     // 變動金額 is integer-only — round away any stored decimal remainder.
     setEditDelta(toIntegerDigits(String(Math.round(h.delta))));
     setEditUnits(h.units != null ? String(h.units) : "");
@@ -328,7 +351,13 @@ export function EntryDetailPage({ open, entryId, onClose, onAddRecord, onEdit, o
 
   async function handleSave() {
     if (!editingHistory || !entryId) return;
-    if (!editDate || !editDelta || isNaN(parseInt(editDelta, 10))) return;
+    if (!editDate || !editDelta || isNaN(parseInt(editDelta, 10))) {
+      setNotice({ title: "無法儲存", message: "請輸入日期與變動金額。" });
+      return;
+    }
+    // Only a changed date is sent: re-sending it would move the record to
+    // midnight UTC and could reorder it within its day.
+    const dateChanged = editDate !== toISODate(new Date(editingHistory.createdAt));
     setEditSaving(true);
     try {
       await runHistoryMutation(() =>
@@ -337,7 +366,7 @@ export function EntryDetailPage({ open, entryId, onClose, onAddRecord, onEdit, o
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             note: editNote.trim() || null,
-            createdAt: editDate,
+            ...(dateChanged ? { createdAt: editDate } : {}),
             delta: parseInt(editDelta, 10),
             units: editUnits !== "" ? parseFloat(editUnits) : null,
             pricePerShare: editPricePerShare !== "" ? parseFloat(editPricePerShare) : null,
@@ -496,6 +525,9 @@ export function EntryDetailPage({ open, entryId, onClose, onAddRecord, onEdit, o
 
           {isStockEntry && entry.stockCode && (
             <DividendSection
+              // One instance per holding: rows from the previously opened entry
+              // must not show (or be deleted) under this one.
+              key={entry.id}
               entryId={entry.id}
               entryName={entry.name}
               subCategory={entry.subCategory}

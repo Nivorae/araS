@@ -210,9 +210,10 @@ export function AccountFormPage({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [balance, setBalance] = useState("");
-  // 收入/支出 — asset entries in add-record mode only; liabilities keep 增加負債.
+  // Add-record direction. Assets: 收入 / 支出. Liabilities (balance = amount
+  // owed): 新增負債 / 還款, where 還款 lowers what's owed.
   const [recordType, setRecordType] = useState<"income" | "expense">("income");
-  const isExpenseRecord = addRecord && !isLiability && recordType === "expense";
+  const isExpenseRecord = addRecord && recordType === "expense";
 
   const [units, setUnits] = useState("");
   const [selectedStock, setSelectedStock] = useState<StockItem | null>(null);
@@ -303,7 +304,9 @@ export function AccountFormPage({
       initialLoan
         ? {
             loanName: initialLoan.loanName,
-            totalAmount: String(initialLoan.totalAmount),
+            // Editing shows the CURRENT balance (the entry's value), not the
+            // principal saved at creation; it is sent back only if changed.
+            totalAmount: String(entry?.value ?? initialLoan.totalAmount),
             annualInterestRate: String(initialLoan.annualInterestRate),
             termMonths: String(initialLoan.termMonths),
             startDate: initialLoan.startDate.slice(0, 10),
@@ -400,8 +403,10 @@ export function AccountFormPage({
 
   const validateLoan = (): boolean => {
     const errs: Partial<Record<keyof LoanFormValues, string>> = {};
-    if (!loanValues.totalAmount || parseFloat(loanValues.totalAmount) <= 0)
-      errs.totalAmount = "請輸入貸款金額";
+    const amount = parseFloat(loanValues.totalAmount);
+    // A balance may be paid down to 0; a new loan needs a principal.
+    if (isNaN(amount) || (initialLoan ? amount < 0 : amount <= 0))
+      errs.totalAmount = initialLoan ? "請輸入目前貸款餘額" : "請輸入貸款金額";
     if (!loanValues.annualInterestRate || parseFloat(loanValues.annualInterestRate) < 0)
       errs.annualInterestRate = "請輸入年利率";
     if (!loanValues.termMonths || parseInt(loanValues.termMonths) <= 0)
@@ -426,6 +431,10 @@ export function AccountFormPage({
       setError(`請輸入${getBalanceLabel(topCategory)}`);
       return false;
     }
+    if (addRecord && finalValue !== null && finalValue < 0) {
+      setError(isLiability ? "還款金額超過目前負債" : "支出金額超過目前餘額");
+      return false;
+    }
     setError(null);
     return true;
   };
@@ -438,9 +447,9 @@ export function AccountFormPage({
     setSubmitting(true);
     try {
       if (isLoan) {
+        const amount = parseFloat(loanValues.totalAmount) || 0;
         const loanPayload = {
           loanName: loanValues.loanName.trim() || subCategoryName,
-          totalAmount: parseFloat(loanValues.totalAmount) || 0,
           annualInterestRate: parseFloat(loanValues.annualInterestRate) || 0,
           termMonths: parseInt(loanValues.termMonths) || 0,
           startDate: new Date(loanValues.startDate).toISOString(),
@@ -448,16 +457,28 @@ export function AccountFormPage({
           repaymentType: loanValues.repaymentType,
         };
         // Editing PATCHes the loan in place — POSTing would create a duplicate.
+        // The balance goes only when changed, so an untouched field can't
+        // overwrite repayments recorded since the form opened.
         const res = initialLoan
           ? await fetch(`/api/loans/${initialLoan.id}`, {
               method: "PATCH",
               headers: { "Content-Type": "application/json" },
-              body: JSON.stringify(loanPayload),
+              body: JSON.stringify({
+                ...loanPayload,
+                ...(amount !== (entry?.value ?? initialLoan.totalAmount)
+                  ? { balance: amount }
+                  : {}),
+              }),
             })
           : await fetch("/api/loans", {
               method: "POST",
               headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ ...loanPayload, category: subCategoryName, includeInChart }),
+              body: JSON.stringify({
+                ...loanPayload,
+                totalAmount: amount,
+                category: subCategoryName,
+                includeInChart,
+              }),
             });
         const json = await res.json().catch(() => null);
         if (!res.ok || !json?.success) {
@@ -465,7 +486,9 @@ export function AccountFormPage({
             code: json?.error?.code as string | undefined,
           });
         }
-        await refreshEntries();
+        // Saved already — a failed read-back must not report it as failed and
+        // invite a duplicate; the list catches up on the next refresh.
+        await refreshEntries().catch(() => {});
       } else if (editBasicInfoOnly && entry) {
         // No `value` → the backend writes no history line; the balance is untouched.
         await updateEntry(entry.id, {
@@ -516,7 +539,9 @@ export function AccountFormPage({
   const accentColor = categoryColor.toUpperCase() === "#FFFFFF" ? "#374254" : categoryColor;
   const stockLocked = isEdit;
   const unitsLabel = getUnitsLabel(subCategoryName);
-  const negative = isLiability || isExpenseRecord;
+  // The red "−" marks money going out: a liability's balance, or in
+  // add-record mode an 支出 / 還款 entry.
+  const negative = addRecord ? isExpenseRecord : isLiability;
 
   return (
     <>
@@ -581,7 +606,13 @@ export function AccountFormPage({
                 className="flex h-10 min-w-10 cursor-pointer items-center justify-center text-[15px] font-bold text-white disabled:opacity-40"
               >
                 {/* 只改基本資料時寫「新增」會讓人以為不用存、切了就生效。 */}
-                {submitting ? <Spinner size={18} /> : editBasicInfoOnly ? "儲存" : "新增"}
+                {submitting ? (
+                  <Spinner size={18} />
+                ) : editBasicInfoOnly || initialLoan ? (
+                  "儲存"
+                ) : (
+                  "新增"
+                )}
               </button>
             </div>
           </div>
@@ -592,6 +623,7 @@ export function AccountFormPage({
               (isLoan ? (
                 <>
                   <LoanFormFields
+                    amountLabel={initialLoan ? "目前貸款餘額" : "貸款金額"}
                     values={loanValues}
                     color={categoryColor}
                     onChange={(v) => {
@@ -808,12 +840,19 @@ export function AccountFormPage({
                 </>
               ) : (
                 <>
-                  {addRecord && !isLiability && (
+                  {addRecord && (
                     <SegmentRow
-                      options={[
-                        { value: "income", label: "收入" },
-                        { value: "expense", label: "支出" },
-                      ]}
+                      options={
+                        isLiability
+                          ? [
+                              { value: "income", label: "新增負債" },
+                              { value: "expense", label: "還款" },
+                            ]
+                          : [
+                              { value: "income", label: "收入" },
+                              { value: "expense", label: "支出" },
+                            ]
+                      }
                       value={recordType}
                       onChange={(t) => {
                         setRecordType(t);

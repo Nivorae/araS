@@ -56,6 +56,85 @@ describe("AccountFormPage — mobile EntryForm modes", () => {
     vi.clearAllMocks();
     addEntry.mockResolvedValue(undefined);
     updateEntry.mockResolvedValue(undefined);
+    refreshEntries.mockResolvedValue(undefined);
+  });
+
+  const liability = {
+    topCategory: "負債",
+    isLiability: true,
+    categoryColor: "#C7C7D4",
+  } as const;
+
+  it("add-record 還款 lowers a liability, and not below what is owed", async () => {
+    const card = {
+      ...cash,
+      id: "c1",
+      name: "信用卡",
+      topCategory: "負債",
+      subCategory: "信用卡",
+      value: 3000,
+    } as Entry;
+    const { onSaved } = renderForm({
+      ...liability,
+      entry: card,
+      addRecord: true,
+      subCategoryName: "信用卡",
+    });
+    fireEvent.click(screen.getByRole("tab", { name: "還款" }));
+    fireEvent.change(screen.getByLabelText("新增金額"), { target: { value: "5000" } });
+    fireEvent.click(screen.getByRole("button", { name: "新增" }));
+    expect(await screen.findByText("還款金額超過目前負債")).toBeInTheDocument();
+    expect(updateEntry).not.toHaveBeenCalled();
+
+    fireEvent.change(screen.getByLabelText("新增金額"), { target: { value: "1000" } });
+    expect(screen.getByTestId("entry-preview")).toHaveTextContent("$2,000");
+    fireEvent.click(screen.getByRole("button", { name: "新增" }));
+    await waitFor(() => expect(onSaved).toHaveBeenCalled());
+    expect(updateEntry).toHaveBeenCalledWith("c1", expect.objectContaining({ value: 2000 }));
+  });
+
+  it("editing a loan shows the current balance and sends it only when changed", async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ success: true, data: {} }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const loanEntry = {
+      ...cash,
+      id: "l1",
+      name: "房貸",
+      topCategory: "負債",
+      subCategory: "貸款",
+      value: 5_800_000,
+      loan: {
+        id: "loan1",
+        entryId: "l1",
+        loanName: "房貸",
+        totalAmount: 6_000_000,
+        annualInterestRate: 2,
+        termMonths: 360,
+        startDate: "2026-01-01T00:00:00.000Z",
+        gracePeriodMonths: 0,
+        repaymentType: "principal_interest",
+        overrideTermMonths: null,
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+      },
+    } as Entry;
+    const { onSaved } = renderForm({ ...liability, entry: loanEntry, subCategoryName: "貸款" });
+    expect(screen.getByText("目前貸款餘額")).toBeInTheDocument();
+    expect(screen.getByDisplayValue("5800000")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "儲存" }));
+    await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
+    const untouched = JSON.parse(fetchMock.mock.calls[0]![1].body);
+    expect(untouched).not.toHaveProperty("balance");
+    expect(untouched).not.toHaveProperty("totalAmount");
+
+    fireEvent.change(screen.getByDisplayValue("5800000"), { target: { value: "5700000" } });
+    fireEvent.click(screen.getByRole("button", { name: "儲存" }));
+    await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(2));
+    expect(JSON.parse(fetchMock.mock.calls[1]![1].body)).toMatchObject({ balance: 5_700_000 });
   });
   afterEach(() => vi.unstubAllGlobals());
 

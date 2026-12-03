@@ -18,9 +18,17 @@ interface Props {
   color: string;
   onChange: (values: LoanFormValues) => void;
   errors?: Partial<Record<keyof LoanFormValues, string>>;
+  /** Editing shows the current balance rather than the original principal. */
+  amountLabel?: string;
 }
 
-export function LoanFormFields({ values, color, onChange, errors }: Props) {
+export function LoanFormFields({
+  values,
+  color,
+  onChange,
+  errors,
+  amountLabel = "貸款金額",
+}: Props) {
   const set = (key: keyof LoanFormValues) => (val: string) => onChange({ ...values, [key]: val });
 
   return (
@@ -39,7 +47,7 @@ export function LoanFormFields({ values, color, onChange, errors }: Props) {
 
       {/* Total amount */}
       <div className="px-5 py-4">
-        <p className="mb-1 text-[12px] text-[#8e8e93]">貸款金額</p>
+        <p className="mb-1 text-[12px] text-[#8e8e93]">{amountLabel}</p>
         <input
           type="number"
           value={values.totalAmount}
