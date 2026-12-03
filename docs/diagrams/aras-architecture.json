@@ -10,7 +10,7 @@
       "url": "https://github.com/Nivorae/araS.git",
       "provider": "github",
       "link_mode": "web",
-      "revision": "911dec58b124d3f9f1ec5a82c418aa40fe8045d6"
+      "revision": "7beba27a97ad955b335928dab9969187dd500963"
     }
   },
   "components": [
@@ -32,8 +32,8 @@
       "sources": [
         {
           "path": "apps/mobile/lib/api.ts",
-          "line": 23,
-          "end_line": 45,
+          "line": 61,
+          "end_line": 92,
           "label": "Bearer 呼叫 /api"
         }
       ]
@@ -71,7 +71,7 @@
       "pos": [520, 60],
       "size": [160, 64],
       "sources": [
-        { "path": "apps/mobile/app/_layout.tsx", "line": 102, "label": "ClerkProvider (mobile)" },
+        { "path": "apps/mobile/app/_layout.tsx", "line": 103, "label": "ClerkProvider (mobile)" },
         { "path": "apps/web/app/layout.tsx", "line": 24, "label": "ClerkProvider (web)" }
       ]
     },
@@ -107,7 +107,7 @@
       "sublabel": "商業邏輯 · userId scope",
       "pos": [1060, 240],
       "size": [170, 64],
-      "sources": [{ "path": "apps/web/services/entries.service.ts", "line": 183, "end_line": 190 }]
+      "sources": [{ "path": "apps/web/services/entries.service.ts", "line": 185, "end_line": 192 }]
     },
     {
       "id": "db",
@@ -144,7 +144,7 @@
       "pos": [1060, 430],
       "size": [170, 64],
       "sources": [
-        { "path": "apps/web/services/quotes.service.ts", "line": 128, "label": "Finnhub" },
+        { "path": "apps/web/services/quotes.service.ts", "line": 130, "label": "Finnhub" },
         {
           "path": "apps/web/app/api/stocks/tw/route.ts",
           "line": 8,
