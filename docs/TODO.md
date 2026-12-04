@@ -17,15 +17,19 @@
   銀行／保險／錢包圖都排除了）；AASA 已排除 `/terms` 等公開頁。1.5 以前的 binary 收不到這次
   OTA，它們送的 `value` 後端仍然接受。
 
+  舊帳務資料（2026-12-04，#185）：`db:diagnose` 改成忽略一分錢以下的浮點殘差（正式庫原本 30 筆
+  裡約一半是這個），也修好它透過 Supabase pooler 連線時會失敗的問題。新增
+  `db:repair-drift`（預設只試算，`--apply --backup <檔案>` 才寫入，寫入前先備份）重算明細的
+  累計餘額 —— 跟 App 下次儲存該項目時做的事一樣，只改 `EntryHistory.balance`。正式庫已執行：
+  6 個項目、100 筆紀錄，備份在執行者本機。剩下 4 個項目是「目前總額 ≠ 紀錄加總」（其中 3 個
+  也因此顯示累計餘額不一致），**刻意不修**：總額本身是對的，只影響淨值圖的過去數值，而缺的
+  那筆發生在哪天只有使用者知道；該項目下次被儲存時，App 會把差額當成期初餘額。
+
   還沒做完的：
   - **原生 build 的三項**在 `fix/native-light-mode-ipad-orientation`（淺色模式、iPad 鎖直向＋
     `requireFullScreen`、`eas.json` 拿掉個人 Apple ID），**下次送審時才合**：`eas.json` 也算進
     fingerprint，先合會讓 OTA 到不了現有的 1.6。送審前先在 EAS 設好 App Store Connect API Key
     （`apps/mobile/RELEASE.md`）。
-  - **舊帳務資料**：修好的帳務 bug 只會阻止新的錯誤。正式庫 `db:diagnose`（只讀）標出 30 筆：
-    約一半是浮點誤差；約 9 筆是歷史紀錄的累計餘額對不上（該項目下次寫入時會重算，或寫一次性
-    重算腳本）；4 筆是項目總額跟明細加總不同（不建議自動修，要先看哪一邊才對）。待決定：要不要
-    寫重算腳本（會寫正式庫，執行前要確認）、`db:diagnose` 要不要加浮點容許誤差以免誤報。
   - 手機上點 `arasasset.com/terms` 應開 Safari 而不是 App（Apple 的 AASA CDN 有快取，可能要等一天）。
   - 若 Vercel 有設（或之後設）Upstash Redis，隱私權政策 §4 要加上 Upstash。
 
