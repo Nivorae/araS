@@ -16,7 +16,7 @@ const DESCRIPTION = BRAND_DESCRIPTION;
 
 // The App Store build version. tests/landing/public-site.test.tsx fails when it
 // drifts from apps/mobile/app.json `expo.version`, so bump it with each release.
-const SOFTWARE_VERSION = "1.6";
+const SOFTWARE_VERSION = "1.6.1";
 
 // Real app screens only (phone-3 is the launch promo graphic, not a screen).
 const SCREENSHOTS = ["phone-2", "phone-4", "phone-5", "phone-1"].map(
