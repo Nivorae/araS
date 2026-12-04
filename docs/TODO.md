@@ -14,7 +14,7 @@
   Search Console／IndexNow → 正式庫 `db:diagnose` → App OTA（2026/12/03，iOS runtime
   `83228e8…`，update group `d77ff45f…`）。已確認：`ara-s-web.vercel.app` 的頁面 308 到
   `arasasset.com`、`/api/*` 沒被轉址；`/sw.js` 只預快取 icons 與 `manifest.json`（landing、
-  銀行／保險／錢包圖都排除了）；AASA 已排除 `/terms` 等公開頁。1.5 以前的 binary 收不到這次
+  銀行／保險／錢包圖都排除了）；AASA 已排除 `/terms` 等公開頁（手機點 `/terms` 會開 Safari，2026-12-04 確認）。1.5 以前的 binary 收不到這次
   OTA，它們送的 `value` 後端仍然接受。這次 OTA 的改動已在真機上驗證通過（2026-12-04）。
 
   舊帳務資料（2026-12-04，#185）：`db:diagnose` 改成忽略一分錢以下的浮點殘差（正式庫原本 30 筆
@@ -30,7 +30,6 @@
     `requireFullScreen`、`eas.json` 拿掉個人 Apple ID），**下次送審時才合**：`eas.json` 也算進
     fingerprint，先合會讓 OTA 到不了現有的 1.6。送審前先在 EAS 設好 App Store Connect API Key
     （`apps/mobile/RELEASE.md`）。
-  - 手機上點 `arasasset.com/terms` 應開 Safari 而不是 App（Apple 的 AASA CDN 有快取，可能要等一天）。
   - 若 Vercel 有設（或之後設）Upstash Redis，隱私權政策 §4 要加上 Upstash。
 
   稽核發現但還沒處理的（被中斷的子代理沒做完，或只做了一部分；編號對應對話裡的稽核報告）：
