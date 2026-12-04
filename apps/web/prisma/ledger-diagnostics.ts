@@ -5,7 +5,8 @@ import { runningBalances } from "../services/history-ledger";
 // Pure analysis behind diagnose-ledger.ts: finds the marks three fixed ledger
 // bugs left in existing data. The fixes stop new damage; rows already written
 // stay wrong until someone corrects them, so this lists them for a human to
-// review. No database access here — the CLI loads the rows.
+// review. No database access here — the CLI loads the rows. Bug 3 alone has a
+// mechanical fix, planned by planDriftRepairs() for repair-ledger-drift.ts.
 //
 // The bugs, as the old code wrote them:
 // 1. Transfers ignored liabilities: the source always went down and the target
@@ -70,6 +71,12 @@ export const HISTORY_INTRODUCED_AT = new Date("2026-04-13T06:03:24Z");
 const LIABILITIES = new Set(LIABILITY_TOP_CATEGORIES);
 const dec = (v: Amount) => new Prisma.Decimal(v);
 
+// Amounts used to arrive as JS floats, so stored sums carry residue around
+// 1e-11 (0.1 + 0.2). Differences below a cent are that residue, not money.
+export const TOLERANCE = dec("0.01");
+export const differs = (a: Amount, b: Amount) =>
+  dec(a).minus(b).abs().greaterThanOrEqualTo(TOLERANCE);
+
 // The notes transfer() writes when the user leaves the note empty — the only
 // transfer rows that can be recognised afterwards.
 const INCOMING_NOTE = /^轉帳自「.*」$/;
@@ -84,17 +91,76 @@ function canonical(rows: DiagnosticRow[]): DiagnosticRow[] {
   });
 }
 
-export function diagnoseLedger(
-  entries: DiagnosticEntry[],
-  rows: DiagnosticRow[],
-  loans: DiagnosticLoan[]
-): Finding[] {
+function groupByEntry(rows: DiagnosticRow[]): Map<string, DiagnosticRow[]> {
   const rowsByEntry = new Map<string, DiagnosticRow[]>();
   for (const row of rows) {
     const list = rowsByEntry.get(row.entryId);
     if (list) list.push(row);
     else rowsByEntry.set(row.entryId, [row]);
   }
+  return rowsByEntry;
+}
+
+export interface DriftRepair {
+  userId: string;
+  entryId: string;
+  // Largest stale balance, for the report.
+  worst: Prisma.Decimal;
+  updates: { historyId: string; from: Prisma.Decimal; to: Prisma.Decimal }[];
+}
+
+export interface DriftSkip {
+  userId: string;
+  entryId: string;
+  gap: Prisma.Decimal;
+}
+
+// Plan for repair-ledger-drift.ts: the running balances rebalance() would
+// write on each drifted entry's next save, computed now. Entries whose total
+// doesn't match their records are skipped — anchoring on the total would put
+// the unrecorded amount at the very start of the history, a guess about when
+// it happened that only the user can make.
+export function planDriftRepairs(
+  entries: DiagnosticEntry[],
+  rows: DiagnosticRow[]
+): { repairs: DriftRepair[]; skipped: DriftSkip[] } {
+  const rowsByEntry = groupByEntry(rows);
+  const repairs: DriftRepair[] = [];
+  const skipped: DriftSkip[] = [];
+  for (const entry of entries) {
+    const ordered = canonical(rowsByEntry.get(entry.id) ?? []);
+    if (ordered.length === 0) continue;
+    const expected = runningBalances(
+      ordered.map((r) => r.delta),
+      entry.value
+    );
+    if (!ordered.some((row, i) => differs(row.balance, expected[i]!))) continue;
+
+    const base = { userId: entry.userId, entryId: entry.id };
+    const gap = ordered.reduce((sum, r) => sum.minus(r.delta), dec(entry.value));
+    if (differs(gap, 0)) {
+      skipped.push({ ...base, gap });
+      continue;
+    }
+    // Every row that isn't exact, as rebalance() would — float residue included.
+    const updates = ordered
+      .map((row, i) => ({ historyId: row.id, from: dec(row.balance), to: expected[i]! }))
+      .filter((u) => !u.from.equals(u.to));
+    const worst = updates.reduce((max, u) => {
+      const diff = u.from.minus(u.to).abs();
+      return diff.greaterThan(max) ? diff : max;
+    }, dec(0));
+    repairs.push({ ...base, worst, updates });
+  }
+  return { repairs, skipped };
+}
+
+export function diagnoseLedger(
+  entries: DiagnosticEntry[],
+  rows: DiagnosticRow[],
+  loans: DiagnosticLoan[]
+): Finding[] {
+  const rowsByEntry = groupByEntry(rows);
   const principalByEntry = new Map(loans.map((l) => [l.entryId, dec(l.totalAmount)]));
 
   const findings: Finding[] = [];
@@ -137,7 +203,7 @@ export function diagnoseLedger(
       ordered.forEach((row, i) => {
         const delta = dec(row.delta);
         if (row.note !== LOAN_ADJUST_NOTE || !delta.greaterThan(0)) return;
-        if (!expected[i]!.equals(principal)) return;
+        if (differs(expected[i]!, principal)) return;
         findings.push({
           ...base,
           kind: "LOAN_BALANCE_RESET",
@@ -153,7 +219,7 @@ export function diagnoseLedger(
       });
     }
 
-    const drifted = ordered.filter((row, i) => !dec(row.balance).equals(expected[i]!));
+    const drifted = ordered.filter((row, i) => differs(row.balance, expected[i]!));
     if (drifted.length > 0) {
       const worst = drifted.reduce((max, row) => {
         const i = ordered.indexOf(row);
@@ -170,7 +236,7 @@ export function diagnoseLedger(
 
     const explained = ordered.reduce((sum, r) => sum.plus(r.delta), dec(0));
     const gap = dec(entry.value).minus(explained);
-    if (!gap.isZero()) {
+    if (differs(gap, 0)) {
       const legacy = entry.createdAt < HISTORY_INTRODUCED_AT;
       findings.push({
         ...base,

@@ -22,6 +22,7 @@
     "db:seed": "dotenv -e ../../.env -- tsx prisma/seed.ts",
     "db:check": "dotenv -e ../../.env -- tsx prisma/assert-dev-db.ts",
     "db:diagnose": "dotenv -e ../../.env -- tsx prisma/diagnose-ledger.ts",
+    "db:repair-drift": "dotenv -e ../../.env -- tsx prisma/repair-ledger-drift.ts",
     "db:reset": "pnpm db:check && dotenv -e ../../.env -- prisma migrate reset --force --skip-seed && pnpm db:seed"
   },
   "dependencies": {

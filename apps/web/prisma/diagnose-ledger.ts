@@ -1,4 +1,4 @@
-import { PrismaClient } from "@prisma/client";
+import { Prisma, PrismaClient } from "@prisma/client";
 import { diagnoseLedger, formatReport } from "./ledger-diagnostics";
 
 // Read-only check for ledger damage left by bugs fixed in December 2026 —
@@ -41,9 +41,11 @@ async function main() {
 
     const data = await prisma.$transaction(
       async (tx) => {
-        // Must be the transaction's first statement. One snapshot for every
-        // read, and Postgres refuses any write until the transaction ends.
-        await tx.$executeRawUnsafe("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY");
+        // Postgres refuses any write until the transaction ends. The isolation
+        // level goes through Prisma's option below instead: on the Supabase
+        // pooler a statement has already run by the time this callback starts,
+        // and SET TRANSACTION ISOLATION LEVEL is only accepted before any query.
+        await tx.$executeRawUnsafe("SET TRANSACTION READ ONLY");
         const [mode] = await tx.$queryRawUnsafe<{ transaction_read_only: string }[]>(
           "SHOW transaction_read_only"
         );
@@ -84,7 +86,12 @@ async function main() {
         ]);
         return { entries, rows, loans };
       },
-      { maxWait: 15_000, timeout: 120_000 }
+      {
+        // One snapshot for every read.
+        isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead,
+        maxWait: 15_000,
+        timeout: 120_000,
+      }
     );
 
     const findings = diagnoseLedger(data.entries, data.rows, data.loans);
