@@ -10,6 +10,11 @@
 由 `/git:changelog` 維護。不追蹤 root `package.json` 版號，也不打 git tag ——
 每次 build / OTA 的 commit hash 由 EAS 記錄（見 expo.dev 的 update / build 頁面）。
 
+## 1.6.1（審核中）
+
+- App 固定使用淺色外觀，系統開啟深色模式時畫面也能正常閱讀
+- iPad 上固定以直向全螢幕顯示，版面不再跑掉
+
 ## 1.6（已上架）
 
 ### OTA
