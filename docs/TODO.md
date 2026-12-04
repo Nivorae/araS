@@ -4,53 +4,32 @@
 > 不需要透過 Claude 對話才能存取。過時的段落請直接刪掉或改掉，不用保留歷史 ——
 > 歷史交給 git log 和 CHANGELOG.md。
 
-最後整理：2026-12-03
+最後整理：2026-12-04
 
 ## 下一步
 
-- **全專案稽核（程式碼完成、待上線，2026-12-03）** —— 分支 `fix/full-project-audit`，只在
-  本機、還沒 push。它是從 `develop` 開的（不是 main），所以只能合回 develop。修了什麼看
-  `git log develop..fix/full-project-audit`。需要原生 build 的三項另外放在
-  `fix/native-light-mode-ipad-orientation`（淺色模式、iPad 鎖直向＋`requireFullScreen`、
-  `eas.json` 拿掉個人 Apple ID），**下次送審時才合**：`eas.json` 也算進 fingerprint，先合會讓
-  OTA 到不了現有的 1.6。送審前先在 EAS 設好 App Store Connect API Key（`apps/mobile/RELEASE.md`）。
+- **全專案稽核（已上線，2026-12-03）** —— `fix/full-project-audit` 經 #183 合進 develop、
+  release PR #184 上 main，修了什麼看 PR #183。上線步驟全部做完：Vercel 環境變數 → 部署 →
+  正式庫 migration（`20261203090000_tune_indexes`、`20261203090100_drop_user_id_migration`）→
+  Search Console／IndexNow → 正式庫 `db:diagnose` → App OTA（2026/12/03，iOS runtime
+  `83228e8…`，update group `d77ff45f…`）。已確認：`ara-s-web.vercel.app` 的頁面 308 到
+  `arasasset.com`、`/api/*` 沒被轉址；`/sw.js` 只預快取 icons 與 `manifest.json`（landing、
+  銀行／保險／錢包圖都排除了）；AASA 已排除 `/terms` 等公開頁（手機點 `/terms` 會開 Safari，2026-12-04 確認）。1.5 以前的 binary 收不到這次
+  OTA，它們送的 `value` 後端仍然接受。這次 OTA 的改動已在真機上驗證通過（2026-12-04）。
 
-  上線順序**不能反**：
-  1. **先設 Vercel 環境變數（Production）**，名稱與取得方式見 `.env.example`：
-     - `APP_STORE_API_KEY_ID`／`APP_STORE_API_ISSUER_ID`／`APP_STORE_API_PRIVATE_KEY`（＋已有的
-       `APPLE_ROOT_CA_CERTS_BASE64`）：「回復購買」與購買後直接向 Apple 核對
-       （`/api/entitlements/sync`）。沒設也能上線，只是退回等 Apple 通知的舊流程。
-     - `REVENUECAT_SECRET_API_KEY`：刪帳號時一併刪 RevenueCat customer。沒設就跳過這步。
-     - 選用：Upstash Redis（`UPSTASH_REDIS_REST_URL`／`_TOKEN`，或 Vercel 整合給的
-       `KV_REST_API_URL`／`_TOKEN`），讓 rate limit 由所有 instance 共用計數；沒設時每個
-       instance 各算各的（較寬鬆，但不會誤擋）。啟用的話隱私權政策 §4 要加上 Upstash。
-  2. **部署後端／網頁**（`/create-pr` → develop → release PR → main）。新版 App 的「新增紀錄」
-     改送 `delta`、貸款編輯改送 `balance`，舊後端不認識這兩個欄位會**默默忽略**（回 200 但
-     餘額沒動），所以後端一定要先上。
-  3. **再對正式庫套 migration**（Vercel build 不會跑 migration）：
-     `20261203090000_tune_indexes`、`20261203090100_drop_user_id_migration`。後者 drop 掉
-     `UserIdMigration`，一定要等不再讀它的新程式上線後才套。正式庫的連線字串只在當次指令
-     指定，不要寫進 `.env`。
-  4. 網頁上線後：Search Console 對 `/`、`/about`、`/privacy`、`/support`、`/terms` 要求建立
-     索引，跑 `pnpm --filter @repo/web indexnow`；確認 `ara-s-web.vercel.app` 的頁面 308 到
-     `arasasset.com`、`/api/*` 沒被轉址；開 `/sw.js` 確認預快取只剩 3 個 public 檔；手機上點
-     `arasasset.com/terms` 應開 Safari 而不是 App（Apple 的 AASA CDN 有快取，可能要等一天）。
-  5. **舊帳務資料**：修好的帳務 bug 只會阻止新的錯誤，正式庫裡已經算錯的不會自己變對。用
-     `pnpm --filter @repo/web db:diagnose` 對正式庫跑一次（只讀，不寫入），看有哪些項目受影響
-     再決定怎麼修。
-  6. **再發 App OTA**（全部是 JS，`/mobile-release`）：fingerprint 應仍是 `83228e8…`（稽核分支
-     最後一次確認沒變）；更新 `app.json` 的 `expo.extra.whatsNew`。1.5 以前的 binary 收不到
-     OTA，它們送的 `value` 後端仍然接受。
+  舊帳務資料（2026-12-04，#185）：`db:diagnose` 改成忽略一分錢以下的浮點殘差（正式庫原本 30 筆
+  裡約一半是這個），也修好它透過 Supabase pooler 連線時會失敗的問題。新增
+  `db:repair-drift`（預設只試算，`--apply --backup <檔案>` 才寫入，寫入前先備份）重算明細的
+  累計餘額 —— 跟 App 下次儲存該項目時做的事一樣，只改 `EntryHistory.balance`。正式庫已執行：
+  6 個項目、100 筆紀錄，備份在執行者本機。剩下 4 個項目是「目前總額 ≠ 紀錄加總」（其中 3 個
+  也因此顯示累計餘額不一致），**刻意不修**：總額本身是對的，只影響淨值圖的過去數值，而缺的
+  那筆發生在哪天只有使用者知道；該項目下次被儲存時，App 會把差額當成期初餘額。
 
-  上線前要在真機（TestFlight 或 development build）看過的 App 改動 —— 這些只做過型別檢查與
-  單元測試：
-  - 理財規劃的淨資產改成跟首頁同一個數字（投資用市值、排除「納入圖表」關閉的項目），以前是成本
-    價加總全部項目；資產損益頁的資產數字標成「資產（成本）」。首頁標題「Net Worth (TWD)」改成
-    「淨資產（TWD）」。
-  - 頂端浮動導覽列的留白從 60 改成 76pt（原本蓋住各分頁內容 8pt），三個分頁內容都往下移。
-  - 登入頁改成單欄排版（大字體時按鈕不再撞到 logo）、資產詳情頁改成虛擬化清單、未儲存的表單
-    離開前會確認、iOS「減少動態效果」開啟時動畫改成直接跳到結果。
-  - 免費使用者點「新增保單」、「新增股利」、「再投資」會直接進付費牆，而不是填完才被擋。
+  還沒做完的：
+  - **1.6.1 送審中**（#186：淺色模式、iPad 鎖直向＋`requireFullScreen`、`eas.json` 拿掉個人
+    Apple ID）。上架後 OTA 只會送到 1.6.1 的 runtime，還在 1.6 的使用者要先從 App Store 更新；
+    上架後把 CHANGELOG 的 1.6.1 改成「已上架」。
+  - 若 Vercel 有設（或之後設）Upstash Redis，隱私權政策 §4 要加上 Upstash。
 
   稽核發現但還沒處理的（被中斷的子代理沒做完，或只做了一部分；編號對應對話裡的稽核報告）：
   - **效能**：行情一檔一檔抓（網頁 M14、App M7），要做批次報價 API；網頁整個 store 訂閱讓

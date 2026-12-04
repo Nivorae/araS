@@ -37,10 +37,18 @@
 ```
 改 code → Expo Go 測 →（可選：preview build 在真機驗證原生行為）
 → 改 app.json 的 version → eas build --profile production
-→ eas submit --platform ios --latest
+→ eas submit --platform ios --latest（登入方式見下方）
 → App Store Connect：建立新版本 + 填「此版本的新功能」+ 指定 build + 送審
 → Apple 審核 1~3 天
 ```
+
+> **`eas submit` 怎麼登入 App Store Connect**：`eas.json` 不放個人 Apple ID（repo 是公開的）。
+> 一次性設定：`eas credentials` → iOS → App Store Connect: Manage your API Key → 新增 API Key
+> （App Store Connect → 使用者與存取權限 → 整合 → App Store Connect API，角色選 App Manager 以上），
+> 之後 `eas submit` 會直接用存在 EAS 的 key，不需要互動登入。還沒設定前，可以臨時用
+> `EXPO_APPLE_ID=<你的 Apple ID> eas submit --platform ios --latest`。
+> 注意：`eas.json` 整個檔案都算進 runtime fingerprint，改它就等於換了 runtimeVersion，
+> 只能跟原生 build 一起改，不能夾在 OTA 裡。
 
 ### 版本號（兩個概念別搞混）
 

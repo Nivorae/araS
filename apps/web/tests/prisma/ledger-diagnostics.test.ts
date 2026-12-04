@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import {
   diagnoseLedger,
   formatReport,
+  planDriftRepairs,
   type DiagnosticEntry,
   type DiagnosticRow,
 } from "../../prisma/ledger-diagnostics";
@@ -180,6 +181,85 @@ describe("diagnoseLedger", () => {
     ]).reverse();
 
     expect(diagnoseLedger([bank], rows, [])).toEqual([]);
+  });
+
+  it("ignores float residue below a cent in balances and totals", () => {
+    const bank = entry({ id: "bank", value: 0.30000000000000004 });
+    const rows = ledger("bank", [
+      ["2026-10-01", 0.1],
+      ["2026-10-05", 0.2],
+    ]);
+    rows[1]!.balance = 0.3000000000001;
+
+    expect(diagnoseLedger([bank], rows, [])).toEqual([]);
+  });
+
+  it("still reports a difference of one cent", () => {
+    const bank = entry({ id: "bank", value: 1000.01 });
+    const rows = ledger("bank", [["2026-10-01", 1000]]);
+    rows[0]!.balance = 1000.01;
+
+    expect(diagnoseLedger([bank], rows, [])).toEqual([
+      expect.objectContaining({ kind: "OPENING_GAP", amount: expect.closeTo(0.01, 6) }),
+    ]);
+  });
+});
+
+describe("planDriftRepairs", () => {
+  it("rewrites the stale balances to the running total in canonical order", () => {
+    const bank = entry({ id: "bank", value: 1200 });
+    const rows = ledger("bank", [
+      ["2026-10-01", 1000],
+      ["2026-10-03", 500],
+      ["2026-10-05", -300],
+    ]);
+    rows[1]!.balance = 1600;
+    rows[2]!.balance = 1300;
+
+    const { repairs, skipped } = planDriftRepairs([bank], [...rows].reverse());
+
+    expect(skipped).toEqual([]);
+    expect(repairs).toHaveLength(1);
+    expect(repairs[0]!.entryId).toBe("bank");
+    expect(repairs[0]!.worst.toNumber()).toBe(100);
+    expect(
+      repairs[0]!.updates.map((u) => [u.historyId, u.from.toNumber(), u.to.toNumber()])
+    ).toEqual([
+      [rows[1]!.id, 1600, 1500],
+      [rows[2]!.id, 1300, 1200],
+    ]);
+  });
+
+  it("skips a drifted entry whose total its records don't explain", () => {
+    const bank = entry({ id: "bank", value: 6000 });
+    const rows = ledger("bank", [
+      ["2026-10-01", 1000],
+      ["2026-10-05", -300],
+    ]);
+    rows[1]!.balance = 500;
+
+    const { repairs, skipped } = planDriftRepairs([bank], rows);
+
+    expect(repairs).toEqual([]);
+    expect(skipped).toHaveLength(1);
+    expect(skipped[0]!.gap.toNumber()).toBe(5300);
+  });
+
+  it("leaves healthy entries and float residue alone", () => {
+    const healthy = entry({ id: "healthy", value: 700 });
+    const residue = entry({ id: "residue", value: 0.3 });
+    const rows = [
+      ...ledger("healthy", [
+        ["2026-10-01", 1000],
+        ["2026-10-05", -300],
+      ]),
+      ...ledger("residue", [
+        ["2026-10-01", 0.1],
+        ["2026-10-05", 0.2],
+      ]),
+    ];
+
+    expect(planDriftRepairs([healthy, residue], rows)).toEqual({ repairs: [], skipped: [] });
   });
 });
 
