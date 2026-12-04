@@ -26,10 +26,9 @@
   那筆發生在哪天只有使用者知道；該項目下次被儲存時，App 會把差額當成期初餘額。
 
   還沒做完的：
-  - **原生 build 的三項**在 `fix/native-light-mode-ipad-orientation`（淺色模式、iPad 鎖直向＋
-    `requireFullScreen`、`eas.json` 拿掉個人 Apple ID），**下次送審時才合**：`eas.json` 也算進
-    fingerprint，先合會讓 OTA 到不了現有的 1.6。送審前先在 EAS 設好 App Store Connect API Key
-    （`apps/mobile/RELEASE.md`）。
+  - **1.6.1 送審中**（#186：淺色模式、iPad 鎖直向＋`requireFullScreen`、`eas.json` 拿掉個人
+    Apple ID）。上架後 OTA 只會送到 1.6.1 的 runtime，還在 1.6 的使用者要先從 App Store 更新；
+    上架後把 CHANGELOG 的 1.6.1 改成「已上架」。
   - 若 Vercel 有設（或之後設）Upstash Redis，隱私權政策 §4 要加上 Upstash。
 
   稽核發現但還沒處理的（被中斷的子代理沒做完，或只做了一部分；編號對應對話裡的稽核報告）：
